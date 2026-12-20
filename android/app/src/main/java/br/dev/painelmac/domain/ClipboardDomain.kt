@@ -280,7 +280,7 @@ object ClipboardPanelLogic {
 object ImageInsert {
     enum class Decision { COMMIT_CONTENT, ACTIONS }
 
-    /** Cola direto só se o campo declara aceitar image/png ou image/*. */
+    /** Cola direto só se o campo declara aceitar image/png ou qualquer imagem. */
     fun decide(contentMimeTypes: Array<String>?): Decision {
         val types = contentMimeTypes?.map { it.lowercase() }.orEmpty()
         return if ("image/png" in types || "image/*" in types) {

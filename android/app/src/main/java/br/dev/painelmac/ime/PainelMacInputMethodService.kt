@@ -382,7 +382,7 @@ class PainelMacInputMethodService :
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE)
             as? ClipboardManager ?: return false
         val description = clipboard.primaryClipDescription ?: return false
-        val extras: Bundle? = description.extras
+        val extras = description.extras
         // Chave literal: EXTRA_IS_SENSITIVE só existe no Android 13+.
         return extras?.getBoolean("android.content.extra.IS_SENSITIVE", false)
             ?: false
@@ -591,10 +591,12 @@ private fun ClipboardPanel(
                 OutlinedButton(
                     onClick = { showSearchKeyboard = !showSearchKeyboard },
                 ) {
+                    val searchKeyboardDescription =
+                        stringResource(R.string.ime_key_search_keyboard)
                     Text(
                         text = "⌨",
                         modifier = Modifier.semantics {
-                            contentDescription = stringResource(R.string.ime_key_search_keyboard)
+                            contentDescription = searchKeyboardDescription
                         },
                     )
                 }
@@ -1024,10 +1026,11 @@ private fun BottomBar(
             onClick = onSwitchKeyboard,
             modifier = Modifier.weight(1f),
         ) {
+            val switchDescription = stringResource(R.string.ime_key_switch)
             Text(
                 text = "🌐",
                 modifier = Modifier.semantics {
-                    contentDescription = stringResource(R.string.ime_key_switch)
+                    contentDescription = switchDescription
                 },
             )
         }
