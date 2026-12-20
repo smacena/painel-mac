@@ -82,9 +82,12 @@ import br.dev.painelmac.domain.PairingParser
 import br.dev.painelmac.domain.PairingRequest
 import br.dev.painelmac.ui.components.EmptyState
 import br.dev.painelmac.ui.components.SwitchRow
-import com.google.mlkit.vision.barcode.BarcodeScanning
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.common.InputImage
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.common.HybridBinarizer
 import java.util.UUID
 import java.util.concurrent.Executors
 import kotlinx.coroutines.delay
@@ -896,30 +899,17 @@ private fun QrCameraPreview(onBarcode: (String) -> Unit) {
                 val preview = Preview.Builder().build().also {
                     it.setSurfaceProvider(previewView.surfaceProvider)
                 }
-                val scanner = BarcodeScanning.getClient(
-                    com.google.mlkit.vision.barcode.BarcodeScannerOptions.Builder()
-                        .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-                        .build(),
-                )
                 val analysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(
                         ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST,
                     )
                     .build()
                 analysis.setAnalyzer(executor) { imageProxy: ImageProxy ->
-                    val mediaImage = imageProxy.image
-                    if (mediaImage == null) {
+                    try {
+                        decodeQr(imageProxy)?.let(onBarcode)
+                    } finally {
                         imageProxy.close()
-                        return@setAnalyzer
                     }
-                    val input = InputImage.fromMediaImage(
-                        mediaImage, imageProxy.imageInfo.rotationDegrees,
-                    )
-                    scanner.process(input)
-                        .addOnSuccessListener { barcodes ->
-                            barcodes.firstOrNull()?.rawValue?.let(onBarcode)
-                        }
-                        .addOnCompleteListener { imageProxy.close() }
                 }
                 try {
                     provider.unbindAll()
@@ -936,6 +926,46 @@ private fun QrCameraPreview(onBarcode: (String) -> Unit) {
             previewView
         },
     )
+}
+
+
+/**
+ * Lê um QR do quadro da câmera com ZXing (Java puro, sem Play Services).
+ * Usa só o plano Y (luminância) do YUV_420_888; QR é invariante a rotação.
+ */
+private fun decodeQr(imageProxy: ImageProxy): String? {
+    val plane = imageProxy.planes.firstOrNull() ?: return null
+    val buffer = plane.buffer
+    val bytes = ByteArray(buffer.remaining())
+    buffer.get(bytes)
+    val width = imageProxy.width
+    val height = imageProxy.height
+    val rowStride = plane.rowStride
+    val source = if (rowStride == width) {
+        PlanarYUVLuminanceSource(bytes, width, height, 0, 0, width, height, false)
+    } else {
+        // Linhas com preenchimento: compacta para largura exata.
+        val compact = ByteArray(width * height)
+        for (row in 0 until height) {
+            System.arraycopy(bytes, row * rowStride, compact, row * width, width)
+        }
+        PlanarYUVLuminanceSource(compact, width, height, 0, 0, width, height, false)
+    }
+    val bitmap = BinaryBitmap(HybridBinarizer(source))
+    val reader = MultiFormatReader()
+    reader.setHints(
+        mapOf(
+            DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+            DecodeHintType.TRY_HARDER to true,
+        ),
+    )
+    return try {
+        reader.decodeWithState(bitmap).text
+    } catch (error: Exception) {
+        null
+    } finally {
+        reader.reset()
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

@@ -12,9 +12,13 @@ Registradas durante a geração (20/12/2026), conforme a seção 17 da spec.
   (psutil 6.1.0, FastAPI 0.115.5, uvicorn 0.32.0, pydantic 2.9.2,
   zeroconf 0.131.0, qrcode 7.4.2, platformdirs 4.3.6, Pillow 11.0.0,
   cryptography 43.0.3, pyobjc-framework-Cocoa 10.3.2 só em darwin).
-- **ML Kit** de código de barras na variante embutida
-  (`com.google.mlkit:barcode-scanning` 17.3.0); nenhuma dependência
-  `play-services-*` (Fire OS não tem Play Services). O CI confere isso.
+- **QR com ZXing** (`com.google.zxing:core` 3.5.3, Java puro): o ML Kit
+  embutido (`com.google.mlkit:barcode-scanning`) puxa
+  `play-services-mlkit-barcode-scanning` e `play-services-base/basement/tasks`
+  como dependências transitivas — o CI pegou isso na execução #13, embora
+  testes e `assembleDebug` tivessem passado. Para manter zero
+  `play-services-*` (Fire OS sem Play Services), o leitor de QR usa ZXing
+  sobre o plano Y da câmera. O CI confere a ausência a cada build.
 
 ## Segurança e dados
 

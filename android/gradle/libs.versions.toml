@@ -11,7 +11,7 @@ okhttp = "4.12.0"
 serializationJson = "1.7.3"
 coroutines = "1.9.0"
 camerax = "1.4.1"
-mlkitBarcode = "17.3.0"
+zxing = "3.5.3"
 glance = "1.1.1"
 work = "2.10.0"
 junit = "4.13.2"
@@ -31,8 +31,9 @@ androidx-camera-core = { group = "androidx.camera", name = "camera-core", versio
 androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camerax" }
 androidx-camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camerax" }
 androidx-camera-view = { group = "androidx.camera", name = "camera-view", version.ref = "camerax" }
-# Variante embutida do ML Kit: nunca usar play-services-mlkit-* (Fire OS sem Play Services).
-mlkit-barcode-scanning = { group = "com.google.mlkit", name = "barcode-scanning", version.ref = "mlkitBarcode" }
+# ZXing puro (sem dependências): o ML Kit embutido puxa play-services-* transitivo,
+# o que quebra a regra do Fire OS sem Play Services (ver docs/DECISOES.md).
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
 androidx-glance-appwidget = { group = "androidx.glance", name = "glance-appwidget", version.ref = "glance" }
 androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "work" }
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
