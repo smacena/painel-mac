@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Rede doméstica: o agente fala HTTP/WS sem TLS por padrão (HTTPS é opcional,
+     com fingerprint fixado no app). Cleartext liberado só para o tráfego do app. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

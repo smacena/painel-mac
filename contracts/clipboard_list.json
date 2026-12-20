@@ -1,0 +1,14 @@
+{
+  "enabled": true,
+  "items": [
+    {
+      "id": 128,
+      "ts": "2026-12-20T15:04:05Z",
+      "kind": "url",
+      "preview": "https://exemplo.com/artigo",
+      "size": 26,
+      "truncated": false,
+      "source_app": "Safari"
+    }
+  ]
+}

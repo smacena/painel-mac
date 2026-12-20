@@ -1,0 +1,13 @@
+{
+  "timestamp": "2026-12-20T15:04:05Z",
+  "processes": [
+    {
+      "pid": 412,
+      "name": "Google Chrome Helper",
+      "cpu_percent": 14.2,
+      "memory_bytes": 612368384,
+      "memory_percent": 3.6,
+      "user": "sandro"
+    }
+  ]
+}

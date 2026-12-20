@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Painel Mac</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1 id="machine-name">Painel Mac</h1>
+  <span id="conn-state" class="chip chip-off">Desconectado</span>
+</header>
+
+<main>
+  <section id="pair-card" class="card" hidden>
+    <h2>Parear este aparelho</h2>
+    <p>No Mac, rode <code>painelmac pair</code> e digite aqui o código de
+       8 caracteres (vale por 5 minutos, uma única vez).</p>
+    <label for="pair-code">Código de pareamento</label>
+    <input id="pair-code" type="text" inputmode="text" autocomplete="one-time-code"
+           placeholder="XXXX-XXXX" maxlength="9">
+    <label for="pair-name">Nome deste aparelho</label>
+    <input id="pair-name" type="text" placeholder="Meu celular" maxlength="40">
+    <button id="pair-button" type="button">Parear</button>
+    <p id="pair-error" class="error" role="alert"></p>
+  </section>
+
+  <div id="dashboard" hidden>
+    <section class="gauges" aria-label="Medidores">
+      <div class="card gauge-card"><h2>CPU</h2><div id="gauge-cpu"></div>
+        <p class="gauge-value" id="value-cpu">–</p></div>
+      <div class="card gauge-card"><h2>Memória</h2><div id="gauge-mem"></div>
+        <p class="gauge-value" id="value-mem">–</p></div>
+      <div class="card gauge-card"><h2>Disco</h2><div id="gauge-disk"></div>
+        <p class="gauge-value" id="value-disk">–</p></div>
+      <div class="card gauge-card" id="battery-card"><h2>Bateria</h2><div id="gauge-battery"></div>
+        <p class="gauge-value" id="value-battery">–</p>
+        <p class="muted" id="battery-label"></p></div>
+    </section>
+
+    <section class="card">
+      <h2>Histórico (CPU e memória)</h2>
+      <canvas id="chart" width="640" height="220" aria-label="Gráfico de CPU e memória"></canvas>
+      <p class="legend"><span class="swatch cpu"></span> CPU
+         <span class="swatch mem"></span> Memória</p>
+    </section>
+
+    <section class="card">
+      <h2>Volumes</h2>
+      <ul id="volumes" class="volumes"></ul>
+    </section>
+
+    <section class="grid-2">
+      <div class="card"><h2>Rede</h2>
+        <p>↓ <span id="net-down">–</span></p>
+        <p>↑ <span id="net-up">–</span></p>
+      </div>
+      <div class="card"><h2>Sistema</h2>
+        <p>Ligado há <span id="uptime">–</span></p>
+        <p>Swap: <span id="swap">–</span></p>
+        <p>Carga: <span id="load">–</span></p>
+      </div>
+    </section>
+
+    <section class="card" id="clipboard-card" hidden>
+      <h2>Área de transferência</h2>
+      <div class="clip-actions">
+        <button id="clip-refresh" type="button">Atualizar</button>
+        <button id="clip-clear" type="button">Apagar tudo</button>
+      </div>
+      <ul id="clip-list" class="clip-list"></ul>
+      <p id="clip-empty" class="muted">Nada copiado no Mac ainda.</p>
+    </section>
+  </div>
+</main>
+
+<script src="/app.js"></script>
+</body>
+</html>

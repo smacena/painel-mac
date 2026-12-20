@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "painelmac"
+version = "1.0.0"
+description = "Agente do Painel Mac: métricas do Mac na rede local"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "psutil==6.1.0",
+    "fastapi==0.115.5",
+    "uvicorn[standard]==0.32.0",
+    "pydantic==2.9.2",
+    "zeroconf==0.131.0",
+    "qrcode==7.4.2",
+    "platformdirs==4.3.6",
+    "Pillow==11.0.0",
+    "cryptography==43.0.3",
+    "pyobjc-framework-Cocoa==10.3.2; sys_platform == 'darwin'",
+]
+
+[project.scripts]
+painelmac = "painelmac.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["painelmac*"]
+
+[tool.setuptools.package-data]
+painelmac = ["web/*.html", "web/*.js", "web/*.css"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"

@@ -1,0 +1,15 @@
+{
+  "interval_seconds": 2.5,
+  "points": [
+    {
+      "ts": "2026-12-20T15:00:00Z",
+      "cpu": 20.1,
+      "mem": 61.0,
+      "swap": 25.0,
+      "disk": 88.9,
+      "net_up": 1200.0,
+      "net_down": 50000.0,
+      "battery": 80
+    }
+  ]
+}

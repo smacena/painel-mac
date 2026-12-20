@@ -1,0 +1,20 @@
+{
+  "machine_name": "MacBook-Air-de-Sandro",
+  "os": "macOS 27.2.1",
+  "arch": "arm64",
+  "chip": "Apple M1",
+  "model": "MacBookAir10,1",
+  "cores_physical": 8,
+  "cores_logical": 8,
+  "memory_total": 17179869184,
+  "agent_version": "1.0.0",
+  "api_version": 1,
+  "interval_seconds": 1.0,
+  "features": {
+    "temperature": false,
+    "battery": true,
+    "clipboard": "off",
+    "clipboard_images": "off"
+  },
+  "clipboard_access": "unknown"
+}
