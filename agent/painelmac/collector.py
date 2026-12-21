@@ -12,6 +12,7 @@ import os
 import platform
 import subprocess
 import sys
+import threading
 import time
 from typing import Any, Protocol
 
@@ -128,9 +129,13 @@ class Collector:
 
     def __init__(self, enable_temperature: bool = False) -> None:
         self.enable_temperature = enable_temperature
+        self._temperature_cache: tuple[float, float | None] | None = None
+        self._temperature_lock = threading.Lock()
+        self._temperature_refreshing = False
         self._prev_network: tuple[int, int, float] | None = None
         self._process_objects: dict[int, psutil.Process] = {}
         self._process_cache: tuple[float, list[ProcessInfo]] | None = None
+        self._processes_lock = threading.Lock()
         self._static_cache: dict[str, Any] | None = None
         with contextlib.suppress(Exception):
             psutil.cpu_percent(interval=None, percpu=True)  # aquecimento
@@ -225,26 +230,55 @@ class Collector:
         return disks
 
     def _temperature(self) -> float | None:
+        """Temperatura com cache de ~30 s, sem bloquear a amostra.
+
+        ``powermetrics`` exige root: ``sudo -n`` falha na hora (sem pedir
+        senha) se não houver regra NOPASSWD, e a falha vira ``None``
+        silencioso. A leitura roda em thread; a amostra usa o cache.
+        """
         if not self.enable_temperature or sys.platform != "darwin":
             return None
+        now = time.monotonic()
+        with self._temperature_lock:
+            cache = self._temperature_cache
+            stale = cache is None or now - cache[0] >= 30.0
+            if stale and not self._temperature_refreshing:
+                self._temperature_refreshing = True
+                try:
+                    threading.Thread(
+                        target=self._refresh_temperature,
+                        name="painelmac-temperature",
+                        daemon=True,
+                    ).start()
+                except Exception:
+                    self._temperature_refreshing = False
+            return cache[1] if cache else None
+
+    def _refresh_temperature(self) -> None:
+        value: float | None = None
         try:
             result = subprocess.run(
-                ["powermetrics", "--samplers", "smc", "-n", "1"],
-                capture_output=True, text=True, timeout=5, check=False,
+                ["sudo", "-n", "/usr/bin/powermetrics", "--samplers", "smc", "-n", "1"],
+                capture_output=True, text=True, timeout=2, check=False,
             )
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        for line in result.stdout.splitlines():
-            if "CPU die temperature" in line:
-                for token in line.replace(":", " ").split():
-                    try:
-                        return round(float(token), 1)
-                    except ValueError:
-                        continue
-        return None
+            value = _parse_temperature(result.stdout)
+        except Exception:
+            value = None
+        finally:
+            # A flag SEMPRE destrava, mesmo com erro inesperado: senão a
+            # temperatura nunca mais é tentada até reiniciar o agente.
+            with self._temperature_lock:
+                self._temperature_cache = (time.monotonic(), value)
+                self._temperature_refreshing = False
 
     # -- processos -------------------------------------------------------
     def processes(self, sort: str = "cpu", limit: int = 15) -> list[ProcessInfo]:
+        # Trava + cache: N chamadas concorrentes viram 1 varredura; as
+        # demais esperam (na thread do executor dedicado) e pegam o cache.
+        with self._processes_lock:
+            return self._processes_locked(sort, limit)
+
+    def _processes_locked(self, sort: str, limit: int) -> list[ProcessInfo]:
         now = time.monotonic()
         if self._process_cache and now - self._process_cache[0] < 2.0:
             cached = self._process_cache[1]
@@ -319,3 +353,14 @@ def _sort_processes(processes: list[ProcessInfo], sort: str) -> list[ProcessInfo
     if sort == "memory":
         return sorted(processes, key=lambda p: p.memory_bytes, reverse=True)
     return sorted(processes, key=lambda p: p.cpu_percent, reverse=True)
+
+
+def _parse_temperature(output: str) -> float | None:
+    for line in output.splitlines():
+        if "CPU die temperature" in line:
+            for token in line.replace(":", " ").split():
+                try:
+                    return round(float(token), 1)
+                except ValueError:
+                    continue
+    return None

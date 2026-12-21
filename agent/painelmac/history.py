@@ -64,6 +64,14 @@ class History:
         with self._lock:
             self._items.clear()
 
+    def resize(self, history_seconds: int, now: float | None = None) -> None:
+        """Aplica novo ``history_seconds`` (reload) podando o excedente."""
+        moment = time.time() if now is None else now
+        with self._lock:
+            self.history_seconds = history_seconds
+            if self._items:
+                self._prune_locked(max(moment, self._items[-1][0]))
+
     def points_since(self, epoch: float) -> list[tuple[float, HistoryPoint]]:
         with self._lock:
             return [(ts, point) for ts, point in self._items if ts > epoch]
@@ -92,16 +100,25 @@ class History:
             else:
                 interval = float(seconds) / max(1, max_points)
             return (round(interval, 3), points)
-        bucket_size = len(entries) / max_points
-        points: list[HistoryPoint] = []
-        for index in range(max_points):
-            start = int(index * bucket_size)
-            end = int((index + 1) * bucket_size)
-            if end <= start:
-                end = start + 1
-            chunk = entries[start:end]
-            points.append(_average_point(chunk))
-        interval = seconds / max_points
+        # Baldes por tempo (não por contagem): com densidade variável
+        # (1 s ativo / 5 s ocioso) cada ponto cobre o mesmo intervalo.
+        # A largura sai do span REAL dos dados: janela pedida maior que o
+        # histórico disponível não pode esmagar a resolução existente.
+        start_ts = entries[0][0]
+        span = entries[-1][0] - start_ts
+        width = span / max_points if span > 0 else float(seconds) / max_points
+        buckets: dict[int, list[tuple[float, HistoryPoint]]] = {}
+        for entry in entries:
+            index = int((entry[0] - start_ts) / width) if width > 0 else 0
+            buckets.setdefault(min(index, max_points - 1), []).append(entry)
+        ordered = [buckets[index] for index in sorted(buckets)]
+        points = [_average_point(chunk) for chunk in ordered]
+        if len(ordered) > 1:
+            first_center = sum(ts for ts, _ in ordered[0]) / len(ordered[0])
+            last_center = sum(ts for ts, _ in ordered[-1]) / len(ordered[-1])
+            interval = (last_center - first_center) / (len(ordered) - 1)
+        else:
+            interval = width
         return (round(interval, 3), points)
 
 

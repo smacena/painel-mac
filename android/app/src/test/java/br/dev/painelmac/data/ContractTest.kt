@@ -67,7 +67,7 @@ class ContractTest {
              "upload_bps":12345.0,"download_bps":543210.0},
              "battery":{"percent":87,"plugged":false,"secs_left":14400},
              "temperature":null,"uptime_seconds":345600,
-             "aggregate":{"seconds":30,"samples":6,"cpu_avg":18.2,
+             "aggregate":{"seconds":2.0,"samples":6,"cpu_avg":18.2,
              "cpu_max":71.5,"mem_max":63.1,"net_up_avg_bps":8123.0,
              "net_down_avg_bps":420551.0,"net_up_max_bps":91234.0,
              "net_down_max_bps":3405512.0}}
@@ -117,7 +117,7 @@ class ContractTest {
             """
             {"timestamp":"2026-12-20T15:04:05Z","processes":[
              {"pid":412,"name":"Google Chrome Helper","cpu_percent":14.2,
-             "memory_bytes":612368384,"memory_percent":7.1,"user":"sandro"}]}
+             "memory_bytes":612368384,"memory_percent":7.1,"user":null}]}
             """.trimIndent(),
         )
         assertEquals(412, processes.processes.first().pid)

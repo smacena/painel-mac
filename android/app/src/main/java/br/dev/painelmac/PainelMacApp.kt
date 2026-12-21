@@ -11,9 +11,19 @@ import br.dev.painelmac.data.remote.StatsSocket
 import br.dev.painelmac.data.repository.MacRepository
 import br.dev.painelmac.notification.AlertNotifier
 import br.dev.painelmac.widget.WidgetUpdateWorker
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 /** Injeção manual, sem framework. */
 class AppContainer(application: Application) {
+    /**
+     * Escopo de aplicação para fases críticas que não podem morrer com a
+     * tela/ViewModel (pareamento após consumir o código, revogação,
+     * persistir parar monitoramento).
+     */
+    val appScope: CoroutineScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val apiClient: ApiClient = ApiClient()
     val statsSocket: StatsSocket = StatsSocket(apiClient)
     val clipboardSocket: ClipboardSocket = ClipboardSocket(apiClient)

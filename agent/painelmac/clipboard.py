@@ -39,32 +39,98 @@ PRIVACY_TYPES = {
 
 _URL_RE = re.compile(r"^https?://\S+$")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-_SECRET_PREFIXES = ("sk-", "ghp_", "gho_", "github_pat_")
+# Todos os padrões têm quantificadores limitados e prefixos fixos: a busca
+# é linear no tamanho do texto (sem ReDoS). O JWT é validado à mão abaixo.
+_SECRET_PREFIX_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{8,256}|ghp_[A-Za-z0-9]{10,256}"
+    r"|gho_[A-Za-z0-9]{10,256}|github_pat_[A-Za-z0-9_]{10,256})"
+)
 _AWS_RE = re.compile(r"AKIA[0-9A-Z]{16}")
-_SLACK_RE = re.compile(r"xox[a-zA-Z]")
-_JWT_RE = re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]+")
-_PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+_SLACK_RE = re.compile(r"(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{8,256}")
+# URL com credencial longa na query (token/secret/api_key/...); senha na
+# query conta mesmo curta.
+_URL_SECRET_QUERY_RE = re.compile(
+    r"[?&](?:(?:token|secret|api_key|apikey|access_token|auth_token)"
+    r"=[A-Za-z0-9._~%+\-]{16,512}|password=[^&\s]{4,512})",
+    re.IGNORECASE,
+)
+_PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----")
+# Hex de 64 (SHA-256/token hex) isolado; SHA-1 de git (40) não entra.
+_HEX64_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
+# "Bearer <token>" com dígito/símbolo (prosa "bearer authentication" não).
+_BEARER_RE = re.compile(
+    r"(?i)\bbearer\s+(?=[A-Za-z0-9._~+/=-]{0,256}\d)[A-Za-z0-9._~+/=-]{8,512}"
+)
+# Atribuições password=/secret=/token= fora de query string (na query vale
+# a regra acima, com mínimo maior para token).
+_ASSIGNMENT_RE = re.compile(
+    r"(?i)(?<![?&\w])(?:password|passwd|pwd)\s*[:=]\s*\S{4,512}"
+    r"|(?<![?&\w])(?:secret|api[_-]?key|access[_-]?token|auth[_-]?token|token)"
+    r"\s*[:=]\s*[A-Za-z0-9._~+/=-]{8,512}"
+)
+# URL com userinfo: https://usuario:senha@host (porta :8080 não casa).
+_USERINFO_URL_RE = re.compile(r"://[^/\s:@]{1,128}:[^/\s:@]{1,256}@")
+# Token em caminho: /reset/<segmento longo com dígito> etc.
+_PATH_TOKEN_RE = re.compile(
+    r"(?i)/(?:token|reset|auth|verify|confirm|magic|invite)/"
+    r"(?=[A-Za-z0-9._~-]{0,128}\d)[A-Za-z0-9._~-]{16,512}"
+)
+_B64URL_SEGMENT_RE = re.compile(r"[A-Za-z0-9_-]+\Z")
+
+
+def _looks_like_jwt(text: str) -> bool:
+    """JWT detectado por varredura linear (regex aqui era quadrática).
+
+    Para cada ``eyJ`` procura os pontos com ``str.find`` em janela limitada
+    (busca em C) e valida os segmentos; sem backtracking, ``"eyJ" * 34000``
+    resolve em milissegundos.
+    """
+    start = 0
+    while True:
+        index = text.find("eyJ", start)
+        if index < 0:
+            return False
+        dot1 = text.find(".", index + 10, index + 522)
+        if dot1 > 0 and _B64URL_SEGMENT_RE.match(text[index:dot1]):
+            dot2 = text.find(".", dot1 + 3, dot1 + 4099)
+            if dot2 > 0 and _B64URL_SEGMENT_RE.match(text[dot1 + 1:dot2]):
+                return True
+        start = index + 3
 
 
 def looks_like_secret(text: str) -> bool:
     """Regra 5 da seção 8.7: padrões que parecem segredo são ignorados."""
+    # Varre o texto INTEIRO (item <=1 MB pelo max_item_kb): cortar em
+    # 256 KB deixava passar segredo no fim de item maior. Todos os
+    # padrões são lineares/sem backtracking catastrófico e o JWT é
+    # manual, então 1 MB resolve em dezenas de ms.
     stripped = text.strip()
-    if any(stripped.startswith(prefix) for prefix in _SECRET_PREFIXES):
+    if _SECRET_PREFIX_RE.search(stripped):
+        return True
+    if _URL_SECRET_QUERY_RE.search(stripped):
         return True
     if _AWS_RE.search(stripped) or _SLACK_RE.search(stripped):
         return True
-    if _JWT_RE.search(stripped) or _PRIVATE_KEY_RE.search(stripped):
+    if _PRIVATE_KEY_RE.search(stripped) or _looks_like_jwt(stripped):
+        return True
+    if _HEX64_RE.search(stripped) or _BEARER_RE.search(stripped):
+        return True
+    if _ASSIGNMENT_RE.search(stripped) or _USERINFO_URL_RE.search(stripped):
+        return True
+    if _PATH_TOKEN_RE.search(stripped):
         return True
     # Linha única, sem espaços, 20+ caracteres, letras e dígitos e ao menos
     # um símbolo ou maiúscula misturada: aparência de token/senha gerada.
+    # Checagens baratas primeiro: texto longo com espaços sai sem varrer
+    # o resto várias vezes.
+    if len(stripped) < 20 or any(ch.isspace() for ch in stripped):
+        return False
     has_symbol = any(not ch.isalnum() for ch in stripped)
     mixed_case = any(ch.isupper() for ch in stripped) and any(
         ch.islower() for ch in stripped
     )
     return bool(
-        len(stripped) >= 20
-        and not any(ch.isspace() for ch in stripped)
-        and any(ch.isalpha() for ch in stripped)
+        any(ch.isalpha() for ch in stripped)
         and any(ch.isdigit() for ch in stripped)
         and (has_symbol or mixed_case)
         and not _URL_RE.match(stripped)
@@ -102,6 +168,11 @@ class PasteboardReader(Protocol):
     def frontmost_app(self) -> tuple[str | None, str | None]:
         """Devolve ``(nome, bundle_id)`` do app em primeiro plano."""
         ...
+
+    def update_config(self, config: ClipboardConfig) -> None:
+        """Reload de configuração: monitor e store passam a usar a nova."""
+        self.config = config
+        self.store.config = config
 
     def access_behavior(self) -> str: ...
 
@@ -157,42 +228,109 @@ class ClipboardItem:
         )
 
 
-EventCallback = Callable[[str, Any], None]
+EventCallback = Callable[[str, Any, int, int], None]
+
+
+@dataclass(frozen=True)
+class CaptureToken:
+    """Gerações vigentes no início de uma captura do monitor.
+
+    ``generation`` avança no clear/off; ``image_generation`` avança ao
+    desligar imagens. O ``add_*`` valida o token DENTRO da trava do
+    store: clear/off/desligar-imagens durante a leitura/conversão faz a
+    gravação ser descartada, sem corrida entre checar e gravar.
+    """
+
+    generation: int
+    image_generation: int
+
+
+def strip_surrogates(text: str) -> str:
+    """Troca surrogates soltos por U+FFFD (JSON/UTF-8 não os codificam)."""
+    if not any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
+        return text
+    return "".join(
+        "\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in text
+    )
 
 
 class ClipboardStore:
-    """Histórico em memória, thread-safe, com eventos para os WebSockets."""
+    """Histórico em memória, thread-safe, com eventos para os WebSockets.
+
+    Cada evento carrega ``seq`` monotônico e a ``generation`` vigente;
+    ``clear()`` avança a geração, invalidando eventos ainda enfileirados
+    de antes da limpeza. A emissão acontece sob a trava do store (o
+    listener só agenda o envio, nunca bloqueia nem chama o store), o que
+    garante que a ordem dos eventos é a ordem das mutações.
+    """
 
     def __init__(self, config: ClipboardConfig) -> None:
         self.config = config
         self._items: list[ClipboardItem] = []  # mais recentes primeiro
         self._next_id = 1
+        self._seq = 0
+        self._generation = 0
+        self._image_generation = 0
         self._lock = threading.Lock()
         self._listeners: list[EventCallback] = []
+
+    @property
+    def generation(self) -> int:
+        with self._lock:
+            return self._generation
+
+    def capture_token(self) -> CaptureToken:
+        """Token das gerações vigentes, para validar no ``add_*``."""
+        with self._lock:
+            return CaptureToken(self._generation, self._image_generation)
 
     def add_listener(self, callback: EventCallback) -> None:
         with self._lock:
             self._listeners.append(callback)
 
-    def _emit(self, event: str, payload: Any) -> None:
-        with self._lock:
-            listeners = list(self._listeners)
-        for callback in listeners:
+    def _emit_locked(self, event: str, payload: Any) -> None:
+        self._seq += 1
+        seq, generation = self._seq, self._generation
+        for callback in list(self._listeners):
             try:
-                callback(event, payload)
+                callback(event, payload, seq, generation)
+            except TypeError:
+                try:
+                    callback(event, payload)  # type: ignore[call-arg]
+                except Exception:
+                    logger.exception("Falha ao notificar evento da área de transferência")
             except Exception:
                 logger.exception("Falha ao notificar evento da área de transferência")
+
+    def _emit_removed_locked(self, removed_ids: list[int]) -> None:
+        for removed_id in dict.fromkeys(removed_ids):  # sem duplicar no burst
+            self._emit_locked("clipboard_removed", {"id": removed_id})
 
     def count(self) -> int:
         with self._lock:
             return len(self._items)
 
     def add_text(
-        self, text: str, source_app: str | None = None, now: float | None = None
-    ) -> ClipboardItem:
+        self,
+        text: str,
+        source_app: str | None = None,
+        now: float | None = None,
+        expected: CaptureToken | None = None,
+    ) -> ClipboardItem | None:
+        """Grava texto; com ``expected``, descarta (None) se houve
+        clear/off ou o recurso foi desligado durante a captura —
+        checagem e gravação sob a mesma trava, sem corrida."""
         moment = time.time() if now is None else now
-        removed_ids: list[int] = []
+        text = strip_surrogates(text)
+        if source_app is not None:
+            source_app = strip_surrogates(source_app)
         with self._lock:
+            if expected is not None and (
+                expected.generation != self._generation
+                or not self.config.enabled
+            ):
+                return None
+            removed_ids: list[int] = []
             # Duplicata sobe para o topo com novo id e novo ts.
             for item in list(self._items):
                 if item.kind != "image" and item.text == text:
@@ -209,9 +347,8 @@ class ClipboardStore:
             self._next_id += 1
             self._items.insert(0, item)
             removed_ids.extend(self._enforce_limits_locked(moment))
-        for removed_id in removed_ids:
-            self._emit("clipboard_removed", {"id": removed_id})
-        self._emit("clipboard_item", item.to_list_item())
+            self._emit_removed_locked(removed_ids)
+            self._emit_locked("clipboard_item", item.to_list_item())
         return item
 
     def add_image(
@@ -222,9 +359,22 @@ class ClipboardStore:
         thumb_bytes: bytes,
         source_app: str | None = None,
         now: float | None = None,
-    ) -> ClipboardItem:
+        expected: CaptureToken | None = None,
+    ) -> ClipboardItem | None:
+        """Grava imagem; com ``expected``, descarta (None) se houve
+        clear/off, imagens foram desligadas ou o recurso caiu durante a
+        conversão — checagem e gravação sob a mesma trava."""
         moment = time.time() if now is None else now
+        if source_app is not None:
+            source_app = strip_surrogates(source_app)
         with self._lock:
+            if expected is not None and (
+                expected.generation != self._generation
+                or expected.image_generation != self._image_generation
+                or not self.config.enabled
+                or not self.config.images.enabled
+            ):
+                return None
             item = ClipboardItem(
                 id=self._next_id,
                 ts=moment,
@@ -239,9 +389,8 @@ class ClipboardStore:
             self._next_id += 1
             self._items.insert(0, item)
             removed_ids = self._enforce_limits_locked(moment)
-        for removed_id in removed_ids:
-            self._emit("clipboard_removed", {"id": removed_id})
-        self._emit("clipboard_item", item.to_list_item())
+            self._emit_removed_locked(removed_ids)
+            self._emit_locked("clipboard_item", item.to_list_item())
         return item
 
     def _enforce_limits_locked(self, now: float) -> list[int]:
@@ -275,8 +424,15 @@ class ClipboardStore:
         moment = time.time() if now is None else now
         with self._lock:
             removed = self._expire_locked(moment)
-        for removed_id in removed:
-            self._emit("clipboard_removed", {"id": removed_id})
+            self._emit_removed_locked(removed)
+        return len(removed)
+
+    def trim(self, now: float | None = None) -> int:
+        """Reaplica limites/expiração já (reload de configuração)."""
+        moment = time.time() if now is None else now
+        with self._lock:
+            removed = self._enforce_limits_locked(moment)
+            self._emit_removed_locked(removed)
         return len(removed)
 
     def list_items(self, limit: int = 50, since_id: int = 0) -> list[ClipboardListItem]:
@@ -294,24 +450,113 @@ class ClipboardStore:
             if item is None:
                 return False
             self._items.remove(item)
-        self._emit("clipboard_removed", {"id": item_id})
+            self._emit_locked("clipboard_removed", {"id": item_id})
         return True
 
     def delete_images(self) -> int:
         with self._lock:
+            # Avança a geração de imagens mesmo sem itens: imagem em
+            # conversão quando desligaram não pode ser gravada depois.
+            # (Geração separada: eventos de texto enfileirados valem.)
+            self._image_generation += 1
             images = [item for item in self._items if item.kind == "image"]
             for item in images:
                 self._items.remove(item)
-        for item in images:
-            self._emit("clipboard_removed", {"id": item.id})
+            self._emit_removed_locked([item.id for item in images])
         return len(images)
 
     def clear(self) -> None:
         with self._lock:
             had_items = bool(self._items)
             self._items.clear()
-        if had_items:
-            self._emit("clipboard_cleared", None)
+            # Nova geração mesmo sem itens: eventos enfileirados de antes
+            # da limpeza não podem ser entregues depois dela.
+            self._generation += 1
+            if had_items:
+                self._emit_locked("clipboard_cleared", None)
+
+
+# 20 MP: screenshot retina 5K (5120x2880 ≈ 14,7 MP) passa; acima disso o
+# custo de decodificar (RSS/tempo) não compensa para histórico. Um
+# screenshot 6K (6016x3384 ≈ 20,4 MP) fica de fora, de propósito.
+MAX_IMAGE_PIXELS = 20_000_000
+
+
+def _check_pixel_cap(image: Any) -> None:
+    """Teto de pixels pelo cabeçalho, antes de decodificar a imagem."""
+    width, height = image.size
+    if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
+        raise ValueError(f"imagem com dimensões excessivas: {width}x{height}")
+
+
+def _clean_image(image: Any) -> Any:
+    """Imagem só com pixels: sem EXIF/texto/perfil nos metadados.
+
+    Sem cópias extras: modo já RGB/RGBA é usado como está, só limpando
+    ``info``/``text`` (é de lá que o Pillow tira tEXt/eXIf/ICC ao
+    salvar); outros modos convertem uma vez e limpam o resultado.
+    Pressupõe imagem já decodificada (``load()``) ou decodificável.
+    """
+    has_alpha = image.mode in ("RGBA", "LA", "PA") or (
+        image.mode == "P" and "transparency" in image.info
+    )
+    if image.mode in ("RGB", "RGBA"):
+        clean = image
+    else:
+        clean = image.convert("RGBA" if has_alpha else "RGB")
+    clean.info.clear()
+    text = getattr(clean, "text", None)
+    if isinstance(text, dict):
+        text.clear()
+    return clean
+
+
+def _thumbnail_jpeg(clean: Any) -> bytes:
+    """Miniatura JPEG <=256 px a partir da imagem já decodificada.
+
+    ``reduce()`` desce direto para perto do alvo sem copiar a imagem
+    inteira (thumbnail sobre cópia custava outro buffer completo).
+    """
+    width, height = clean.size
+    factor = max(1, max(width, height) // 512)
+    thumb = clean.reduce(factor) if factor > 1 else clean.copy()
+    if thumb.mode != "RGB":
+        thumb = thumb.convert("RGB")
+    thumb.info.clear()
+    thumb.thumbnail((256, 256))
+    buffer = io.BytesIO()
+    thumb.save(buffer, format="JPEG", quality=70)
+    return buffer.getvalue()
+
+
+def process_image(data: bytes) -> tuple[bytes, int, int, bytes]:
+    """Uma decodificação gera PNG limpo + miniatura: (png, w, h, thumb).
+
+    Antes eram duas decodificações (clean_png + make_thumbnail) com
+    cópias tobytes/frombytes — imagem grande custava centenas de MB.
+    """
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as image:
+        _check_pixel_cap(image)
+        image.load()
+        width, height = image.size
+        clean = _clean_image(image)
+        buffer = io.BytesIO()
+        clean.save(buffer, format="PNG")
+        return buffer.getvalue(), width, height, _thumbnail_jpeg(clean)
+
+
+def clean_png(png_bytes: bytes) -> bytes:
+    """Re-codifica o PNG descartando metadados (tEXt/iTXt/eXIf/...)."""
+    from PIL import Image
+
+    with Image.open(io.BytesIO(png_bytes)) as image:
+        _check_pixel_cap(image)
+        image.load()
+        buffer = io.BytesIO()
+        _clean_image(image).save(buffer, format="PNG")
+        return buffer.getvalue()
 
 
 def make_thumbnail(png_bytes: bytes) -> tuple[bytes, int, int]:
@@ -319,22 +564,15 @@ def make_thumbnail(png_bytes: bytes) -> tuple[bytes, int, int]:
     from PIL import Image
 
     with Image.open(io.BytesIO(png_bytes)) as image:
+        _check_pixel_cap(image)
+        image.load()
         width, height = image.size
-        thumb = image.convert("RGB")
-        thumb.thumbnail((256, 256))
-        buffer = io.BytesIO()
-        thumb.save(buffer, format="JPEG", quality=70)
-        return buffer.getvalue(), width, height
+        return _thumbnail_jpeg(_clean_image(image)), width, height
 
 
 def tiff_to_png(tiff_bytes: bytes) -> bytes:
-    """Converte TIFF em PNG (no Mac o leitor já converte via NSBitmapImageRep)."""
-    from PIL import Image
-
-    with Image.open(io.BytesIO(tiff_bytes)) as image:
-        buffer = io.BytesIO()
-        image.save(buffer, format="PNG")
-        return buffer.getvalue()
+    """Converte TIFF em PNG limpo (no Mac o leitor já converte via NSBitmapImageRep)."""
+    return clean_png(tiff_bytes)
 
 
 class ClipboardMonitor:
@@ -355,6 +593,14 @@ class ClipboardMonitor:
         self._warned = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        # Geração da execução atual: stop() avança e invalida qualquer
+        # poll em andamento (thread zumbi não grava após clear/off).
+        self._generation = 0
+
+    def update_config(self, config: ClipboardConfig) -> None:
+        """Reload de configuração: monitor e store passam a usar a nova."""
+        self.config = config
+        self.store.config = config
 
     def access_behavior(self) -> str:
         try:
@@ -362,62 +608,157 @@ class ClipboardMonitor:
         except Exception:
             return "unknown"
 
-    def start(self) -> None:
+    @property
+    def is_stopped(self) -> bool:
+        return self._stop.is_set()
+
+    @property
+    def thread_alive(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self) -> bool:
+        if self.thread_alive:
+            # Nunca uma segunda thread enquanto a anterior vive; a antiga
+            # já foi invalidada pela geração se stop() foi chamado.
+            logger.warning("Monitor de clipboard anterior ainda vivo; não duplicando.")
+            return False
+        self._stop.clear()
+        self._generation += 1
+        generation = self._generation
         if self.access_behavior() == "alwaysDeny":
             self.unavailable = True
             logger.warning("Acesso à área de transferência negado pelo macOS (alwaysDeny).")
-            return
+            return True
         try:
             self._last_change = self.reader.change_count()
+            self.unavailable = False  # religado após alwaysDeny, p. ex.
         except Exception:
+            # Indisponibilidade transitória: a thread sobe mesmo assim e
+            # uma consulta bem-sucedida limpa o estado.
             self.unavailable = True
+            self._last_change = None
             logger.warning("Não foi possível ler a área de transferência neste sistema.")
-            return
         self._thread = threading.Thread(
-            target=self._run, name="painelmac-clipboard", daemon=True
+            target=self._run, args=(generation,),
+            name="painelmac-clipboard", daemon=True,
         )
         self._thread.start()
+        return True
 
-    def stop(self) -> None:
+    def stop(self, timeout: float = 2.0) -> bool:
+        """Para e invalida a geração; devolve se a thread realmente morreu.
+
+        Se o join estourar, a referência é mantida (não se finge que parou)
+        e a geração avançada garante que o poll zumbi não grava no store.
+        """
+        self._generation += 1
         self._stop.set()
         if self._thread is not None:
-            self._thread.join(timeout=2)
+            self._thread.join(timeout=timeout)
+            if self._thread.is_alive():
+                logger.warning(
+                    "Thread do monitor de clipboard não parou em %.1fs; "
+                    "geração invalidada para não gravar.", timeout,
+                )
+                return False
             self._thread = None
+        return True
 
-    def _run(self) -> None:
-        interval = max(0.1, self.config.poll_ms / 1000)
-        while not self._stop.wait(interval):
+    def _run(self, generation: int) -> None:
+        # poll_ms dinâmico: espera em fatias curtas e relê a configuração,
+        # para um reload encurtar/alongar o intervalo sem reiniciar.
+        deadline = time.monotonic() + max(0.1, self.config.poll_ms / 1000)
+        while not self._stop.is_set() and generation == self._generation:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                self._stop.wait(min(remaining, 0.1))
+                # Se o poll_ms encolheu, antecipa o prazo proporcionalmente.
+                interval = max(0.1, self.config.poll_ms / 1000)
+                deadline = min(deadline, time.monotonic() + interval)
+                continue
             try:
-                self.poll_once()
+                self.poll_once(_generation=generation)
             except Exception:
                 if not self._warned:
                     self._warned = True
                     logger.warning("Falha ao ler a área de transferência; recurso indisponível.")
                 self.unavailable = True
+            deadline = time.monotonic() + max(0.1, self.config.poll_ms / 1000)
 
-    def poll_once(self, now: float | None = None) -> ClipboardItem | None:
-        """Uma consulta; devolve o item capturado, se houver."""
+    def poll_once(
+        self, now: float | None = None, _generation: int | None = None
+    ) -> ClipboardItem | None:
+        """Uma consulta; devolve o item capturado, se houver.
+
+        Falha de leitura não avança ``_last_change`` (a próxima consulta
+        tenta de novo) e marca indisponível; consulta bem-sucedida limpa
+        o estado. Se o conteúdo mudar no meio da leitura (change_count
+        antes != depois), o resultado é descartado sem avançar.
+        """
         moment = time.time() if now is None else now
+        if _generation is not None and (
+            _generation != self._generation or self._stop.is_set()
+        ):
+            return None  # execução invalidada (stop/off/clear): não grava
         if moment - self._last_expire >= 60:
             self._last_expire = moment
             self.store.expire(moment)
-        change = self.reader.change_count()
-        if self._last_change is not None and change == self._last_change:
+        # Token de geração ANTES de ler/converter: clear/off/desligar
+        # imagens no meio invalida a gravação dentro da trava do store.
+        capture = self.store.capture_token()
+        try:
+            change_before = self.reader.change_count()
+            if self._last_change is not None and change_before == self._last_change:
+                self.unavailable = False
+                self._warned = False
+                return None
+            pending = self._read_capture(moment)
+            change_after = self.reader.change_count()
+        except Exception:
+            self.unavailable = True
+            raise
+        self.unavailable = False
+        self._warned = False
+        if change_after != change_before:
+            return None  # mudou durante a leitura; próxima consulta captura
+        if _generation is not None and (
+            _generation != self._generation or self._stop.is_set()
+        ):
+            return None  # parou durante a leitura: descarta sem gravar
+        self._last_change = change_before
+        if pending is None:
             return None
-        self._last_change = change
-        return self._capture(moment)
+        kind, args = pending
+        if kind == "image":
+            png_bytes, width, height, thumb, source_name = args
+            return self.store.add_image(
+                png_bytes, width, height, thumb,
+                source_app=source_name, now=moment, expected=capture,
+            )
+        text, source_name = args
+        return self.store.add_text(
+            text, source_app=source_name, now=moment, expected=capture
+        )
 
-    def _capture(self, now: float) -> ClipboardItem | None:
+    def _read_capture(self, now: float) -> tuple[str, tuple] | None:
+        """Lê e filtra sem gravar no store (quem grava é ``poll_once``)."""
         types = self.reader.types()
         if PRIVACY_TYPES.intersection(types):
+            return None
+        if FILE_URL_TYPE in types:
+            # Cópia de arquivo no Finder: nem imagem (ícone) nem o texto
+            # com o caminho entram no histórico.
             return None
         source_name, bundle_id = self.reader.frontmost_app()
         if bundle_id and bundle_id in self.config.ignored_apps:
             return None
         images_on = self.config.images.enabled
         has_image = PNG_TYPE in types or TIFF_TYPE in types
-        if images_on and has_image and FILE_URL_TYPE not in types:
-            return self._capture_image(source_name, now)
+        if images_on and has_image:
+            image = self._read_image(source_name)
+            if image is not None:
+                return image
+            # Imagem grande/inválida não descarta o texto acompanhante.
         if TEXT_TYPE not in types:
             return None
         text = self.reader.read_text()
@@ -430,33 +771,44 @@ class ClipboardMonitor:
         if self.config.ignore_secret_like and looks_like_secret(text):
             logger.info("Item da área de transferência ignorado por parecer segredo.")
             return None
-        return self.store.add_text(text, source_app=source_name, now=now)
+        return ("text", (text, source_name))
 
-    def _capture_image(self, source_name: str | None, now: float) -> ClipboardItem | None:
+    def _read_image(self, source_name: str | None) -> tuple[str, tuple] | None:
         raw = self.reader.read_image()
         if raw is None:
             return None
         data, image_format = raw
+        max_bytes = int(self.config.images.max_image_mb * 1024 * 1024)
+        # Teto dos bytes brutos antes de converter TIFF (TIFF sem
+        # compressão é maior que o PNG final, mas não ilimitado).
+        raw_limit = min(64 * 1024 * 1024, max(16 * 1024 * 1024, max_bytes * 4))
+        if len(data) > raw_limit:
+            logger.info(
+                "Imagem da área de transferência ignorada pelo tamanho bruto: %d bytes.",
+                len(data),
+            )
+            return None
+        if image_format == "png" and len(data) > max_bytes:
+            logger.info(
+                "Imagem da área de transferência ignorada pelo tamanho: %d bytes.",
+                len(data),
+            )
+            return None
         try:
-            png_bytes = data if image_format == "png" else tiff_to_png(data)
+            # PNG também é re-codificado: o servido nunca carrega metadados
+            # (tEXt/eXIf) do original copiado. Uma decodificação só gera
+            # o PNG limpo e a miniatura (PNG ou TIFF, o Pillow detecta).
+            png_bytes, width, height, thumb = process_image(data)
         except Exception:
             logger.info("Imagem da área de transferência ignorada: conversão falhou.")
             return None
-        max_bytes = int(self.config.images.max_image_mb * 1024 * 1024)
         if len(png_bytes) > max_bytes:
             logger.info(
                 "Imagem da área de transferência ignorada pelo tamanho: %d bytes.",
                 len(png_bytes),
             )
             return None
-        try:
-            thumb, width, height = make_thumbnail(png_bytes)
-        except Exception:
-            logger.info("Imagem da área de transferência ignorada: miniatura falhou.")
-            return None
-        return self.store.add_image(
-            png_bytes, width, height, thumb, source_app=source_name, now=now
-        )
+        return ("image", (png_bytes, width, height, thumb, source_name))
 
 
 class MacPasteboardReader:
@@ -505,6 +857,11 @@ class MacPasteboardReader:
         name = app.localizedName()
         bundle = app.bundleIdentifier()
         return (str(name) if name else None, str(bundle) if bundle else None)
+
+    def update_config(self, config: ClipboardConfig) -> None:
+        """Reload de configuração: monitor e store passam a usar a nova."""
+        self.config = config
+        self.store.config = config
 
     def access_behavior(self) -> str:
         # Pasteboard Privacy (macOS 15.4+): propriedade pode não existir.

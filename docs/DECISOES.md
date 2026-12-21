@@ -9,9 +9,11 @@ Registradas durante a geração (20/12/2026), conforme a seção 17 da spec.
   AGP 9: conjunto conhecido e compatível, com JDK 17. `minSdk` 26,
   `abiFilters` armeabi-v7a + arm64-v8a.
 - **Python:** dependências fixadas em versões estáveis verificadas no PyPI
-  (psutil 6.1.0, FastAPI 0.115.5, uvicorn 0.32.0, pydantic 2.9.2,
-  zeroconf 0.131.0, qrcode 7.4.2, platformdirs 4.3.6, Pillow 11.0.0,
-  cryptography 43.0.3, pyobjc-framework-Cocoa 10.3.2 só em darwin).
+  (atualizadas na rodada 2: psutil 7.2.2, FastAPI 0.168.3, uvicorn
+  0.58.0, pydantic 2.14.4, zeroconf 0.154.1, qrcode 8.3.1,
+  platformdirs 4.16.0, Pillow 13.0.0, cryptography 51.0.1,
+  pyobjc-framework-Cocoa 13.1 só em darwin; dev: pytest 9.2.0,
+  pytest-asyncio 1.5.0, httpx 0.29.0, ruff 0.17.8).
 - **QR com ZXing** (`com.google.zxing:core` 3.5.3, Java puro): o ML Kit
   embutido (`com.google.mlkit:barcode-scanning`) puxa
   `play-services-mlkit-barcode-scanning` e `play-services-base/basement/tasks`
@@ -48,6 +50,9 @@ Registradas durante a geração (20/12/2026), conforme a seção 17 da spec.
 
 ## Checklist pós-entrega (aparelho real, não bloqueia o código)
 
+- [ ] `PainelMac.dmg` no MacBook: arrastar para Aplicativos, liberar o
+      Gatekeeper, parear pelo menu, **Iniciar no login** aprovado nos
+      Ajustes, aviso do firewall liberado.
 - [ ] `install.sh` no MacBook: escolhe Python 3.13, cria atalho, launchd
       sobe no login, aviso do firewall liberado.
 - [ ] Disco principal confere com o Finder (`/System/Volumes/Data`).
@@ -58,3 +63,170 @@ Registradas durante a geração (20/12/2026), conforme a seção 17 da spec.
 - [ ] Log do agente sem requisições com a tela do tablet apagada
       (modo Sob demanda) e ritmo 15 s/120 s no Máxima economia.
 - [ ] Colar imagem em app que aceita e copiar/compartilhar onde não aceita.
+
+## Auditoria rodada 1 (20/12/2026)
+
+- **`aggregate.seconds` é float** (janela real, ex.: `2.0`), e
+  `processes[].user` pode ser `null`. O DTO Android tratava os dois como
+  `Int`/`String` não-nulos e quebraria ao desserializar; corrigido para
+  `Double`/`String?`. Os exemplos em `contracts/` agora trazem os valores
+  reais (float, `image: null`, `user: null`) e
+  `agent/tests/test_contracts.py` valida cada contrato contra o modelo
+  Pydantic — exemplo e agente não divergem mais em silêncio.
+- **`/docs`, `/redoc` e `/openapi.json` desligados.** A spec (§12) previa
+  exportar o OpenAPI, mas numa API de rede local com token não há ganho em
+  servir o esquema a quem estiver na rede; a referência é `docs/API.md` +
+  `contracts/`.
+- **`painelmac clipboard status` sem contagem de itens.** A spec (§6.10)
+  pedia "quantidade de itens", mas o histórico vive só na memória do
+  processo do agente e o `status` é outro processo: ele mostra a
+  configuração e se o agente responde, sem inventar uma contagem. Contar
+  exigiria uma rota nova só para isso.
+- **Spec §11 (painel web) está desatualizada.** Ela fala em dois gráficos,
+  cartão "Digite o token" e `painelmac qr`. O painel real tem um gráfico
+  (CPU + memória), pareamento por código de uso único na própria página e
+  a seção de área de transferência. Vale o comportamento descrito no
+  README/`docs/API.md`, não o §11.
+- **CI:** o job `android` passou a ter `needs: agent` (a release só sai com
+  os testes do agente verdes; custo ~35 s em série, sem artifact entre
+  jobs porque a cota estourou). `pip-audit` e a checagem de
+  `play-services` perderam o `|| true` — vulnerabilidade conhecida deixa o
+  CI vermelho até atualizar a dependência, em vez de passar despercebida.
+  `assembleRelease` roda sem assinatura só para validar o R8; o APK
+  publicado continua sendo o debug (ver `AMBIENTE.md`).
+- **Logs do launchd:** o serviço roda com `PAINELMAC_NO_CONSOLE_LOG=1`; o
+  log de verdade é o rotativo `~/Library/Logs/painel-mac/agent.log`, e
+  `agent.out.log`/`agent.err.log` ficam só para erros antes de o log
+  abrir. Sem isso, cada linha saía duplicada.
+
+## Auditoria rodada 2 (20/12/2026) — web/CI/scripts/app do Mac
+
+- **App do Mac é o caminho principal de instalação** (`PainelMac.dmg`
+  na release, arrastar para Aplicativos, liberar o Gatekeeper uma
+  vez); `install.sh`/launchd virou a alternativa. Os dois usam a
+  mesma `~/.painel-mac/`: trocar de um para o outro não exige parear
+  de novo, e se o agente externo parar, o app assume sozinho.
+- **Release `v1.0.0` é o canal atual** (decisão do usuário): push na
+  `main` republica APK + DMG nela, com título/notas atualizados por
+  `gh release edit` (data + commit); tag `v*` publica na própria tag.
+  Publicações nunca correm em paralelo (grupo de concorrência
+  `painel-mac-release`, sem cancelar) — nem APK × DMG, nem main × tag.
+- **Token de escrita em PR:** em vez de duplicar jobs build/release
+  (sem artifact entre jobs por causa da cota, o APK não passaria de
+  um para o outro), o vazamento prático foi fechado: checkout com
+  `persist-credentials: false` em todos os jobs (token fora do
+  `.git/config`) e `GH_TOKEN` citado só nos passos de release, que só
+  rodam em push. Código de PR não recebe o token no ambiente.
+- **Job `macos-app` no CI** (`macos-15`, `needs: agent`): compila o
+  app/DMG, smoke de `--version`, `codesign --verify --deep --strict`,
+  `diagnose`/`pair` do agente embutido com home temporário e health
+  do modo demo na porta 18765; publica o DMG na release só em push.
+  `pip-audit` subiu para 2.10.1 e passou a auditar também o
+  `requirements-dev.txt`.
+- **Build do app valida o Python** (3.11–3.13 arm64, inclusive o venv
+  reaproveitado), gera o ícone com o Python do venv falhando o build
+  se não gerar, assina só arquivos Mach-O sem engolir erro de
+  `codesign` e declara `NSBonjourServices: _painelmac._tcp`.
+- **Scripts:** `PAINELMAC_HOME`/`PAINELMAC_PORT` da instalação vão
+  para o plist (porta inválida é erro claro), `launchctl enable`
+  antes do bootstrap, atalho symlink relativo reconhecido, e o
+  `uninstall.sh` não apaga config/logs com um agente ainda vivo
+  (checa launchd, processo e health na porta).
+
+## Auditoria rodada 3 (20/12/2026) — CI/scripts/app do Mac/docs
+
+- **Concorrência da release com `queue: max`** nos jobs `android`,
+  `macos-app` e no finalizador de notas: sem isso a fila do grupo
+  `painel-mac-release` guardava um único job pendente e um terceiro
+  cancelava o pendente, perdendo uma publicação em silêncio.
+- **Notas da release por arquivo + finalizador:** cada job publica só
+  o seu arquivo e as notas afirmam só ele ("publicação em andamento
+  ou parcial"); o job `release-notes` (`needs: [android, macos-app]`,
+  só em push) confere os dois arquivos presentes e só então afirma
+  APK+DMG do mesmo commit. Release parcial/mista não mente mais.
+- **Versão validada no CI:** `pyproject.toml`, `__version__` e
+  `versionName` do Android têm que concordar, e tag `v*` tem que
+  bater com a versão declarada — senão o CI falha antes de publicar
+  binário com versão velha embutida. O build do app recebe
+  `PAINELMAC_VERSION` da versão declarada e o smoke confere o
+  `--version` impresso e a `version` do health.
+- **Smoke do app fortalecido:** corpo do health conferido, painel web
+  em `GET /`, agente real (não só demo) com home temporário, clipboard
+  ligado, `tls regen` pela CLI embutida, pareamento pela API e
+  `/info` autenticado (`features.clipboard` não pode ser `off`;
+  `unavailable` no runner sem pasteboard é aviso, conferir no Mac
+  real), `hdiutil verify`, mount somente-leitura do DMG com
+  `codesign --verify` do app interno e desmontagem com trap.
+- **macOS 13+ provado:** `macos-app/check-minos.sh` varre os Mach-O do
+  bundle com `otool -l` e falha se algum `minos` passar de 13.0;
+  `swiftc` compila com `-warnings-as-errors` (APIs depreciadas do
+  Swift foram trocadas: `activate()`, `seekToEnd()`, `readToEnd()`).
+- **`PAINELMAC_PARENT_PID`:** ao subir o agente embutido, o app passa
+  o próprio PID nessa variável de ambiente; o agente sai sozinho se o
+  pai sumir, em vez de virar órfão segurando a porta quando o app
+  morre feio (crash/kill). Só vale para o filho do app — agente do
+  launchd/terminal não recebe a variável.
+- **install/uninstall enxergam o app:** os dois detectam o processo
+  `PainelMac.app` (`pgrep -f`). O `install.sh` aborta com o app aberto
+  (override `PAINELMAC_INSTALL_WITH_APP=1`) e, mesmo assim, confere o
+  PID do serviço no launchd estável após o health — sucesso respondido
+  pelo app com launchd em crash-loop não passa. O `uninstall.sh` não
+  apaga config/logs com o app aberto (ele assumiria com o embutido).
+  O install também exige arm64 (override
+  `PAINELMAC_ALLOW_NON_ARM64=1`), instala o pacote sem `-e` e com
+  `--no-deps` (dependências já fixadas do `requirements.txt`), e o
+  uninstall só apaga a pasta de configuração se ela for absoluta, fora
+  de pastas do sistema e contiver `config.json`/`devices.json`/
+  `pairing.json`; no fim lista venv, backups `.venv.bak-*` e atalho
+  que restaram.
+- **Drift de dependências:** `agent/scripts/check-deps-drift.py`
+  (só biblioteca padrão, `tomllib`) falha o CI se
+  `agent/requirements.txt` divergir das dependências do
+  `agent/pyproject.toml`. O `pip-audit` também roda no job do Mac
+  sobre o `.build-venv` instalado (pyobjc darwin + PyInstaller, que o
+  job Linux não enxerga), sem `|| true`.
+- **Swift:** encerramento esperado virou conjunto por processo
+  (`Set<ObjectIdentifier>`), health valida o corpo
+  (`status: ok` + `version`, não só HTTP 200 — outro serviço na porta
+  não é acompanhado como se fosse o agente), sondagens sobrepostas
+  têm geração (resposta antiga não sobrescreve estado novo), itens do
+  menu desabilitam com o agente parado (com item **Iniciar agente**
+  no lugar de Reiniciar) e o código de pareamento regenera sozinho se
+  o alerta modal ficar aberto 4+ minutos.
+- **build-app.sh:** Info.plist gerado com o Python do venv validado
+  (não o `python3` do PATH; `--dry-run` é a exceção, só plistlib),
+  `--skip-agent` recusa binário mais velho que as fontes (override
+  `PAINELMAC_ALLOW_STALE_AGENT=1`), DMG antigo removido no início do
+  build, assinatura de dentro para fora por profundidade (Mach-O
+  fundos, depois bundles `.framework`/`.app` internos, depois o app)
+  mantendo `codesign --verify --deep --strict` como trava.
+
+### Riscos de supply chain conhecidos (aceitos por ora)
+
+- **Actions por tag, não por SHA:** `actions/checkout@v4` etc. são
+  referências móveis; um comprometimento da action entraria no CI
+  (mitigado por `persist-credentials: false` e token só nos passos de
+  release em push). Fixar por SHA exige os SHAs confiáveis de cada
+  action — não inventar de memória. Passo manual: para cada action,
+  pegar o SHA do commit da tag na página oficial da action no GitHub,
+  trocar `uses: actions/checkout@v4` por
+  `uses: actions/checkout@<sha> # v4` e deixar o Dependabot propor as
+  atualizações de SHA.
+- **Wrapper do Gradle fora do repo:** `android/gradlew` e
+  `gradle-wrapper.jar` não estão no repositório; o CI gera o wrapper
+  com o Gradle pré-instalado no runner (`gradle wrapper
+  --gradle-version 8.9`) e o `gradle-wrapper.properties` não tem
+  `distributionSha256Sum`. Ou seja: a distribuição do Gradle baixada
+  não é conferida por hash. Passo manual (numa máquina com
+  Java/Gradle): `cd android && gradle wrapper --gradle-version 8.9
+  --distribution-type bin`, commitar `gradlew`, `gradlew.bat` e
+  `gradle/wrapper/`, e adicionar o `distributionSha256Sum` oficial da
+  8.9-bin (página de checksums do Gradle) ao properties; depois o CI
+  passa a usar o wrapper do repo e a validar o hash.
+- **Sem lock com hashes das dependências Python:** as versões são
+  fixadas (`==`) em `requirements.txt`/`pyproject.toml` e auditadas
+  com `pip-audit`, mas sem `--require-hashes` um artefato trocado no
+  índice com a mesma versão não seria detectado, e as transitivas
+  resolvem na hora. Lock completo com hashes (ex.: `pip-compile
+  --generate-hashes` ou `uv lock`) é o passo futuro; enquanto isso,
+  o risco fica registrado aqui e em `SEGURANCA.md`.

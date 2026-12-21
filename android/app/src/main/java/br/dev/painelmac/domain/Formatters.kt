@@ -15,6 +15,7 @@ object Formatters {
 
     /** Bytes com vírgula decimal (pt-BR): "1,5 GB", "512 B". */
     fun bytes(value: Long, unit: ByteUnit = ByteUnit.BASE_1024): String {
+        if (value == Long.MIN_VALUE) return bytes(Long.MAX_VALUE, unit)
         if (value < 0) return "-" + bytes(-value, unit)
         var scaled = value.toDouble()
         var index = 0
@@ -27,21 +28,33 @@ object Formatters {
         return "${decimal(scaled, decimals)} ${byteSuffixes[index]}"
     }
 
-    fun rate(bytesPerSecond: Double, unit: ByteUnit = ByteUnit.BASE_1024): String =
-        bytes(bytesPerSecond.roundToLong().coerceAtLeast(0), unit) + "/s"
+    fun rate(bytesPerSecond: Double, unit: ByteUnit = ByteUnit.BASE_1024): String {
+        val safe = if (bytesPerSecond.isFinite()) {
+            bytesPerSecond.coerceIn(0.0, 9.0e18)
+        } else {
+            0.0
+        }
+        return bytes(safe.roundToLong(), unit) + "/s"
+    }
 
     /** Porcentagem sem casas nos medidores, 1 casa nos detalhes. */
     fun percent(value: Double, decimals: Int = 0): String = decimal(value, decimals)
 
     fun decimal(value: Double, decimals: Int): String {
-        val factor = when (decimals) {
+        val safeDecimals = decimals.coerceIn(0, 6)
+        val safeValue = if (value.isFinite()) {
+            value.coerceIn(-1.0e15, 1.0e15)
+        } else {
+            0.0
+        }
+        val factor = when (safeDecimals) {
             0 -> 1.0
             1 -> 10.0
             2 -> 100.0
-            else -> Math.pow(10.0, decimals.toDouble())
+            else -> Math.pow(10.0, safeDecimals.toDouble())
         }
-        val rounded = Math.round(value * factor) / factor
-        if (decimals == 0) return rounded.roundToLong().toString()
+        val rounded = Math.round(safeValue * factor) / factor
+        if (safeDecimals == 0) return rounded.roundToLong().toString()
         val sign = if (rounded < 0) "-" else ""
         val absolute = abs(rounded)
         val whole = absolute.toLong()
@@ -52,7 +65,7 @@ object Formatters {
             fraction = 0
         }
         return sign + wholeAdjusted.toString() + "," +
-            fraction.toString().padStart(decimals, '0')
+            fraction.toString().padStart(safeDecimals, '0')
     }
 
     /** No máximo duas unidades: "3 d 4 h", "4 h 12 min", "12 min", "45 s". */
@@ -74,11 +87,14 @@ object Formatters {
      * Rótulo da bateria do Mac. O psutil não distingue "carregando" de
      * "na tomada sem carregar", então o rótulo honesto é "Na tomada".
      */
-    fun batteryText(percent: Int, plugged: Boolean, secsLeft: Long?): String = when {
-        plugged && percent >= 99 -> "Carregada"
-        plugged -> "Na tomada"
-        secsLeft == null -> "Calculando…"
-        else -> "${duration(secsLeft)} restantes"
+    fun batteryText(percent: Int, plugged: Boolean, secsLeft: Long?): String {
+        val safePercent = percent.coerceIn(0, 100)
+        return when {
+            plugged && safePercent >= 99 -> "Carregada"
+            plugged -> "Na tomada"
+            secsLeft == null || secsLeft < 0 -> "Calculando…"
+            else -> "${duration(secsLeft)} restantes"
+        }
     }
 
     /** Tempo relativo curto: "agora", "2 min", "1 h", "ontem", "3 d". */
@@ -93,17 +109,27 @@ object Formatters {
         }
     }
 
-    fun gaugeLevel(percent: Double): GaugeLevel = when {
-        percent >= 90.0 -> GaugeLevel.RED
-        percent >= 70.0 -> GaugeLevel.YELLOW
-        else -> GaugeLevel.GREEN
+    fun gaugeLevel(percent: Double): GaugeLevel {
+        val safe = if (percent.isFinite()) percent else 0.0
+        return when {
+            safe >= 90.0 -> GaugeLevel.RED
+            safe >= 70.0 -> GaugeLevel.YELLOW
+            else -> GaugeLevel.GREEN
+        }
     }
 
+    /** Percentual finito e limitado para exibição/alerta. */
+    fun sanitizePercent(value: Double, max: Double = 100.0): Double =
+        if (value.isFinite()) value.coerceIn(0.0, max.coerceAtLeast(0.0)) else 0.0
+
     /** Bateria tem lógica invertida; na tomada é sempre verde. */
-    fun batteryLevel(percent: Int, plugged: Boolean): GaugeLevel = when {
-        plugged -> GaugeLevel.GREEN
-        percent <= 10 -> GaugeLevel.RED
-        percent <= 25 -> GaugeLevel.YELLOW
-        else -> GaugeLevel.GREEN
+    fun batteryLevel(percent: Int, plugged: Boolean): GaugeLevel {
+        val safe = percent.coerceIn(0, 100)
+        return when {
+            plugged -> GaugeLevel.GREEN
+            safe <= 10 -> GaugeLevel.RED
+            safe <= 25 -> GaugeLevel.YELLOW
+            else -> GaugeLevel.GREEN
+        }
     }
 }

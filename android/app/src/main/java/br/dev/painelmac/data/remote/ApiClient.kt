@@ -14,6 +14,8 @@ import br.dev.painelmac.data.model.PairedDeviceDto
 import br.dev.painelmac.data.model.ProcessesDto
 import br.dev.painelmac.data.model.StatsDto
 import br.dev.painelmac.diagnostics.DiagLog
+import br.dev.painelmac.domain.PairingParser
+import br.dev.painelmac.domain.TlsFingerprint
 import java.io.IOException
 import java.security.MessageDigest
 import java.security.cert.X509Certificate
@@ -21,14 +23,25 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class MacEndpoint(
     val host: String,
@@ -53,7 +66,11 @@ sealed interface ApiResult<out T> {
         val code: String,
         val message: String,
     ) : ApiResult<Nothing>
-    data class NetworkError(val message: String) : ApiResult<Nothing>
+    data class NetworkError(
+        val message: String,
+        /** Host/TLS inválido: tentar de novo não resolve (terminal). */
+        val configError: Boolean = false,
+    ) : ApiResult<Nothing>
 }
 
 fun <T> ApiResult<T>.dataOrNull(): T? = (this as? ApiResult.Success)?.data
@@ -64,13 +81,104 @@ fun <T> ApiResult<T>.dataOrNull(): T? = (this as? ApiResult.Success)?.data
  * fixado no pareamento (trust manager próprio, só para este host).
  */
 class ApiClient {
-    private val clients = mutableMapOf<String, OkHttpClient>()
+    /**
+     * LRU com contagem de uso (HTTP e WebSocket separados): cliente em uso
+     * nunca é fechado pela expulsão; só sai quando a última referência
+     * libera e ele é o mais antigo além do limite.
+     */
+    private class ClientEntry(val client: OkHttpClient) {
+        var refs: Int = 0
+    }
 
+    private val clients = LinkedHashMap<String, ClientEntry>(16, 0.75f, true)
+    private val socketClients =
+        LinkedHashMap<String, ClientEntry>(16, 0.75f, true)
+
+    private fun clientKey(endpoint: MacEndpoint): String =
+        "${endpoint.host.lowercase()}:${endpoint.port}:" +
+            "${endpoint.tls}:${normalizeFingerprint(endpoint.tlsFingerprint.orEmpty())}"
+
+    /**
+     * TLS ligado exige fingerprint válido: vazio ou malformado recusa a
+     * conexão em vez de degradar para a confiança padrão do sistema.
+     */
+    fun tlsConfigError(endpoint: MacEndpoint): String? =
+        if (endpoint.tls && !TlsFingerprint.isValid(endpoint.tlsFingerprint)) {
+            "HTTPS exige o fingerprint SHA-256 do certificado do Mac."
+        } else {
+            null
+        }
+
+    /** Host/porta/TLS inválidos: erro de configuração, terminal. */
+    fun endpointConfigError(endpoint: MacEndpoint): String? = when {
+        !PairingParser.isValidHost(endpoint.host) ->
+            "Endereço do Mac inválido: ${endpoint.host}"
+        endpoint.port !in 1..65535 ->
+            "Porta do Mac inválida: ${endpoint.port}"
+        else -> tlsConfigError(endpoint)
+    }
+
+    /** Adquire referência; pareie com [releaseClient]. */
     fun okHttpClient(endpoint: MacEndpoint): OkHttpClient {
-        val key = "${endpoint.host.lowercase()}:${endpoint.port}:" +
-            "${endpoint.tls}:${endpoint.tlsFingerprint.orEmpty()}"
-        return synchronized(clients) {
-            clients.getOrPut(key) { buildClient(endpoint) }
+        endpointConfigError(endpoint)?.let {
+            throw IllegalArgumentException(it)
+        }
+        return acquire(clients, endpoint) { buildClient(endpoint) }
+    }
+
+    /**
+     * Cliente do WebSocket: sem callTimeout (mataria o socket aberto).
+     * Adquire referência; pareie com [releaseSocketClient] ao fechar.
+     */
+    fun webSocketClient(endpoint: MacEndpoint): OkHttpClient {
+        endpointConfigError(endpoint)?.let {
+            throw IllegalArgumentException(it)
+        }
+        return acquire(socketClients, endpoint) {
+            buildClient(endpoint).newBuilder()
+                .callTimeout(0, TimeUnit.MILLISECONDS)
+                .build()
+        }
+    }
+
+    fun releaseClient(endpoint: MacEndpoint) =
+        release(clients, endpoint)
+
+    fun releaseSocketClient(endpoint: MacEndpoint) =
+        release(socketClients, endpoint)
+
+    private fun acquire(
+        map: LinkedHashMap<String, ClientEntry>,
+        endpoint: MacEndpoint,
+        build: () -> OkHttpClient,
+    ): OkHttpClient = synchronized(map) {
+        val entry = map.getOrPut(clientKey(endpoint)) {
+            ClientEntry(build())
+        }
+        entry.refs++
+        evictOverflow(map)
+        entry.client
+    }
+
+    private fun release(
+        map: LinkedHashMap<String, ClientEntry>,
+        endpoint: MacEndpoint,
+    ) {
+        synchronized(map) {
+            val entry = map[clientKey(endpoint)] ?: return
+            if (entry.refs > 0) entry.refs--
+            evictOverflow(map)
+        }
+    }
+
+    /** Só expulsa quem está sem uso; em uso, o limite espera. */
+    private fun evictOverflow(map: LinkedHashMap<String, ClientEntry>) {
+        while (map.size > MAX_CLIENTS) {
+            val eldestIdle = map.entries.firstOrNull { it.value.refs == 0 }
+                ?: return
+            map.remove(eldestIdle.key)
+            eldestIdle.value.client.dispatcher.executorService.shutdown()
+            eldestIdle.value.client.connectionPool.evictAll()
         }
     }
 
@@ -79,6 +187,7 @@ class ApiClient {
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .writeTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS)
             .pingInterval(20, TimeUnit.SECONDS)
         val fingerprint = endpoint.tlsFingerprint?.let { normalizeFingerprint(it) }
         if (endpoint.tls && fingerprint != null) {
@@ -187,11 +296,26 @@ class ApiClient {
             PainelJson.decodeFromString<List<PairedDeviceDto>>(it)
         }
 
-    suspend fun revokeDevice(mac: MacDevice, deviceId: String): ApiResult<Unit> =
-        request(
-            MacEndpoint.from(mac), "api/v1/devices/$deviceId", mac.token,
+    suspend fun revokeDevice(
+        mac: MacDevice,
+        deviceId: String,
+    ): ApiResult<Unit> {
+        // deviceId validado e codificado como segmento (nunca interpolado
+        // cru no caminho: "../" ou "?" não mudam a rota).
+        if (!DEVICE_ID_PATTERN.matches(deviceId)) {
+            return ApiResult.NetworkError(
+                "Identificador do dispositivo inválido.",
+                configError = true,
+            )
+        }
+        return requestSegments(
+            MacEndpoint.from(mac),
+            listOf("api", "v1", "devices", deviceId),
+            mac.token,
             method = "DELETE",
+            allowEmptyBody = true,
         ) { Unit }
+    }
 
     suspend fun clipboardList(
         mac: MacDevice,
@@ -201,7 +325,7 @@ class ApiClient {
         MacEndpoint.from(mac), "api/v1/clipboard", mac.token,
         mapOf(
             "limit" to limit.coerceIn(1, 200).toString(),
-            "since_id" to sinceId.toString(),
+            "since_id" to sinceId.coerceAtLeast(0).toString(),
         ),
     ) { PainelJson.decodeFromString<ClipboardListDto>(it) }
 
@@ -217,19 +341,27 @@ class ApiClient {
         request(
             MacEndpoint.from(mac), "api/v1/clipboard/$id", mac.token,
             method = "DELETE",
+            allowEmptyBody = true,
         ) { Unit }
 
     suspend fun clipboardClear(mac: MacDevice): ApiResult<Unit> =
         request(
             MacEndpoint.from(mac), "api/v1/clipboard", mac.token,
             method = "DELETE",
+            allowEmptyBody = true,
         ) { Unit }
 
     suspend fun clipboardThumbnail(mac: MacDevice, id: Long): ApiResult<ByteArray> =
-        getBytes(MacEndpoint.from(mac), "api/v1/clipboard/$id/thumbnail", mac.token)
+        getBytes(
+            MacEndpoint.from(mac), "api/v1/clipboard/$id/thumbnail", mac.token,
+            MAX_THUMBNAIL_BYTES,
+        )
 
     suspend fun clipboardImage(mac: MacDevice, id: Long): ApiResult<ByteArray> =
-        getBytes(MacEndpoint.from(mac), "api/v1/clipboard/$id/image", mac.token)
+        getBytes(
+            MacEndpoint.from(mac), "api/v1/clipboard/$id/image", mac.token,
+            MAX_IMAGE_BYTES,
+        )
 
     private suspend fun <T> get(
         endpoint: MacEndpoint,
@@ -237,7 +369,9 @@ class ApiClient {
         token: String?,
         query: Map<String, String> = emptyMap(),
         decode: (String) -> T,
-    ): ApiResult<T> = request(endpoint, path, token, "GET", query = query, decode = decode)
+    ): ApiResult<T> = request(
+        endpoint, path, token, "GET", query = query, decode = decode,
+    )
 
     private suspend fun <T> request(
         endpoint: MacEndpoint,
@@ -246,11 +380,39 @@ class ApiClient {
         method: String,
         query: Map<String, String> = emptyMap(),
         jsonBody: String? = null,
+        allowEmptyBody: Boolean = false,
         decode: (String) -> T,
-    ): ApiResult<T> = withContext(Dispatchers.IO) {
-        try {
-            val urlBuilder = baseUrl(endpoint).addPathSegments(path)
-            query.forEach { (key, value) -> urlBuilder.addQueryParameter(key, value) }
+    ): ApiResult<T> = requestSegments(
+        endpoint, path.split('/').filter { it.isNotEmpty() }, token, method,
+        query, jsonBody, allowEmptyBody, decode,
+    )
+
+    /**
+     * Leitura do corpo e decode fora da main (IO), com cancelamento real:
+     * cancelar a coroutine cancela a Call mesmo durante a leitura
+     * bloqueante do corpo. A referência do cliente é liberada ao fim.
+     */
+    private suspend fun <T> requestSegments(
+        endpoint: MacEndpoint,
+        segments: List<String>,
+        token: String?,
+        method: String,
+        query: Map<String, String> = emptyMap(),
+        jsonBody: String? = null,
+        allowEmptyBody: Boolean = false,
+        decode: (String) -> T,
+    ): ApiResult<T> {
+        endpointConfigError(endpoint)?.let {
+            return ApiResult.NetworkError(it, configError = true)
+        }
+        val pathLabel = segments.joinToString("/")
+        var clientAcquired = false
+        return try {
+            val urlBuilder = baseUrl(endpoint)
+            segments.forEach { urlBuilder.addPathSegment(it) }
+            query.forEach { (key, value) ->
+                urlBuilder.addQueryParameter(key, value)
+            }
             val requestBuilder = Request.Builder().url(urlBuilder.build())
             if (token != null) {
                 requestBuilder.header("Authorization", "Bearer $token")
@@ -262,16 +424,46 @@ class ApiClient {
                 "DELETE" -> requestBuilder.delete()
                 else -> requestBuilder.get()
             }
-            okHttpClient(endpoint).newCall(requestBuilder.build()).execute()
-                .use { response ->
-                    val bodyText = response.body?.string().orEmpty()
-                    mapResponse(response.code, bodyText, decode)
+            val client = okHttpClient(endpoint)
+            clientAcquired = true
+            val call = client.newCall(requestBuilder.build())
+            val cancelHandle = currentCoroutineContext()[Job]
+                ?.invokeOnCancellation { call.cancel() }
+            try {
+                withContext(Dispatchers.IO) {
+                    executeCancellable(call).use { response ->
+                        val bodyText = readBodyLimited(
+                            response, MAX_JSON_BYTES,
+                        ).toString(Charsets.UTF_8)
+                        ensureActive()
+                        mapResponse(
+                            response.code, bodyText, allowEmptyBody, decode,
+                        )
+                    }
                 }
+            } finally {
+                cancelHandle?.dispose()
+            }
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: IOException) {
-            DiagLog.log("Rede: falha em $path (${error.javaClass.simpleName})")
-            ApiResult.NetworkError(error.message ?: "Falha de rede")
+            if (!currentCoroutineContext().isActive) {
+                throw CancellationException("Requisição cancelada")
+            }
+            DiagLog.log(
+                "Rede: falha em $pathLabel (${error.javaClass.simpleName})",
+            )
+            ApiResult.NetworkError(
+                error.message ?: "Falha de rede",
+                configError = isTlsConfigFailure(error),
+            )
         } catch (error: IllegalArgumentException) {
-            ApiResult.NetworkError(error.message ?: "Endereço inválido")
+            ApiResult.NetworkError(
+                error.message ?: "Endereço inválido",
+                configError = true,
+            )
+        } finally {
+            if (clientAcquired) releaseClient(endpoint)
         }
     }
 
@@ -279,44 +471,148 @@ class ApiClient {
         endpoint: MacEndpoint,
         path: String,
         token: String,
-    ): ApiResult<ByteArray> = withContext(Dispatchers.IO) {
-        try {
+        maxBytes: Long,
+    ): ApiResult<ByteArray> {
+        endpointConfigError(endpoint)?.let {
+            return ApiResult.NetworkError(it, configError = true)
+        }
+        var clientAcquired = false
+        return try {
             val url = baseUrl(endpoint).addPathSegments(path).build()
             val request = Request.Builder()
                 .url(url)
                 .header("Authorization", "Bearer $token")
                 .get()
                 .build()
-            okHttpClient(endpoint).newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    ApiResult.Success(response.body?.bytes() ?: ByteArray(0))
-                } else {
-                    val bodyText = response.body?.string().orEmpty()
-                    mapResponse<ByteArray>(response.code, bodyText) { ByteArray(0) }
+            val client = okHttpClient(endpoint)
+            clientAcquired = true
+            val call = client.newCall(request)
+            val cancelHandle = currentCoroutineContext()[Job]
+                ?.invokeOnCancellation { call.cancel() }
+            try {
+                withContext(Dispatchers.IO) {
+                    executeCancellable(call).use { response ->
+                        if (response.isSuccessful) {
+                            val bytes = readBodyLimited(response, maxBytes)
+                            ensureActive()
+                            ApiResult.Success(bytes)
+                        } else {
+                            val bodyText = readBodyLimited(
+                                response, MAX_JSON_BYTES,
+                            ).toString(Charsets.UTF_8)
+                            mapResponse<ByteArray>(
+                                response.code, bodyText,
+                                allowEmptyBody = false,
+                            ) { ByteArray(0) }
+                        }
+                    }
                 }
+            } finally {
+                cancelHandle?.dispose()
             }
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: IOException) {
-            ApiResult.NetworkError(error.message ?: "Falha de rede")
+            if (!currentCoroutineContext().isActive) {
+                throw CancellationException("Requisição cancelada")
+            }
+            ApiResult.NetworkError(
+                error.message ?: "Falha de rede",
+                configError = isTlsConfigFailure(error),
+            )
         } catch (error: IllegalArgumentException) {
-            ApiResult.NetworkError(error.message ?: "Endereço inválido")
+            ApiResult.NetworkError(
+                error.message ?: "Endereço inválido",
+                configError = true,
+            )
+        } finally {
+            if (clientAcquired) releaseClient(endpoint)
         }
+    }
+
+    /** Certificado/fingerprint errado não se resolve tentando de novo. */
+    private fun isTlsConfigFailure(error: Throwable): Boolean {
+        var cause: Throwable? = error
+        while (cause != null) {
+            if (cause is java.security.cert.CertificateException ||
+                cause is javax.net.ssl.SSLPeerUnverifiedException
+            ) {
+                return true
+            }
+            cause = cause.cause
+        }
+        return false
+    }
+
+    /**
+     * Executa de forma cancelável: cancelar a coroutine cancela a chamada
+     * HTTP em voo (nada de thread presa em execute() após pause/troca).
+     */
+    private suspend fun executeCancellable(call: Call): Response =
+        suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { call.cancel() }
+            if (!continuation.isActive) {
+                call.cancel()
+                return@suspendCancellableCoroutine
+            }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(e)
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    // Corrida de cancelamento: se a coroutine cancelou
+                    // entre o isActive e o resume, o onCancellation
+                    // fecha a Response em vez de vazá-la aberta.
+                    continuation.resume(response) { response.close() }
+                }
+            })
+        }
+
+    /** Lê no máximo [maxBytes]; corpo maior é erro, nunca alocação livre. */
+    private fun readBodyLimited(response: Response, maxBytes: Long): ByteArray {
+        val body = response.body ?: return ByteArray(0)
+        val declared = body.contentLength()
+        if (declared > maxBytes) {
+            throw IOException("Resposta do agente maior que o limite")
+        }
+        val source = body.source()
+        // Pede um byte além do limite para detectar excesso sem ler tudo.
+        source.request(maxBytes + 1)
+        val buffer = source.buffer
+        if (buffer.size > maxBytes) {
+            throw IOException("Resposta do agente maior que o limite")
+        }
+        return buffer.readByteArray()
     }
 
     private fun <T> mapResponse(
         httpCode: Int,
         bodyText: String,
+        allowEmptyBody: Boolean,
         decode: (String) -> T,
     ): ApiResult<T> {
         if (httpCode in 200..299) {
-            if (httpCode == 204 || bodyText.isBlank()) {
-                @Suppress("UNCHECKED_CAST")
-                val unit = Unit as T
-                return ApiResult.Success(unit)
+            if (bodyText.isBlank()) {
+                // Corpo vazio só é sucesso onde o contrato espera Unit;
+                // nos demais é resposta inválida, sem cast cego.
+                return if (allowEmptyBody) {
+                    ApiResult.Success(decode(""))
+                } else {
+                    ApiResult.ServerError(
+                        httpCode, "decode_error",
+                        "Resposta vazia do agente.",
+                    )
+                }
             }
             return try {
                 ApiResult.Success(decode(bodyText))
             } catch (error: Exception) {
-                ApiResult.ServerError(httpCode, "decode_error", "Resposta inválida do agente.")
+                ApiResult.ServerError(
+                    httpCode, "decode_error", "Resposta inválida do agente.",
+                )
             }
         }
         val parsed = try {
@@ -337,6 +633,11 @@ class ApiClient {
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private const val MAX_CLIENTS = 8
+        private val DEVICE_ID_PATTERN = Regex("[A-Za-z0-9._~-]{1,128}")
+        const val MAX_JSON_BYTES = 2L * 1024 * 1024
+        const val MAX_THUMBNAIL_BYTES = 1L * 1024 * 1024
+        const val MAX_IMAGE_BYTES = 6L * 1024 * 1024
 
         fun normalizeFingerprint(value: String): String =
             value.lowercase().filter { it.isLetterOrDigit() }

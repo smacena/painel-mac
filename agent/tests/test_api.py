@@ -172,8 +172,13 @@ def test_rate_limit_returns_429(tmp_path, monkeypatch):
         assert response.json()["error"]["code"] == "rate_limited"
 
 
-def test_openapi_exportable(env):
+def test_docs_and_openapi_disabled(env):
+    """Item 13 da auditoria: /docs, /redoc e /openapi.json desligados.
+
+    O contrato público vive em docs/API.md.
+    """
     client, _token, _app = env
-    spec = client.get("/openapi.json").json()
-    assert "/api/v1/stats" in spec["paths"]
-    assert "/api/v1/clipboard" in spec["paths"]
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        response = client.get(path)
+        assert response.status_code == 404, path
+        assert response.json()["error"]["code"] == "not_found"

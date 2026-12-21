@@ -66,12 +66,14 @@ import br.dev.painelmac.data.model.ProcessDto
 import br.dev.painelmac.data.remote.ApiResult
 import br.dev.painelmac.data.repository.DashboardState
 import br.dev.painelmac.domain.ConnectionState
+import br.dev.painelmac.domain.Dedupe
 import br.dev.painelmac.domain.DisplayMode
 import br.dev.painelmac.domain.Formatters
 import br.dev.painelmac.domain.PollingScheduler
 import br.dev.painelmac.domain.PowerProfile
 import br.dev.painelmac.domain.PowerProfileSelector
 import br.dev.painelmac.domain.PowerSelection
+import br.dev.painelmac.domain.StreamConsumer
 import br.dev.painelmac.ui.components.ChartSeries
 import br.dev.painelmac.ui.components.ConnectionChip
 import br.dev.painelmac.ui.components.EmptyState
@@ -85,6 +87,9 @@ import br.dev.painelmac.ui.theme.ChartCpu
 import br.dev.painelmac.ui.theme.ChartDown
 import br.dev.painelmac.ui.theme.ChartMemory
 import br.dev.painelmac.ui.theme.ChartUp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -93,9 +98,49 @@ import kotlinx.coroutines.delay
 
 enum class DetailKind { CPU, MEMORY, DISK, NETWORK }
 
+/**
+ * Estado global do repositório só vale para a tela se for do Mac dela:
+ * estatística/buffer/conexão de outro Mac nunca aparece aqui (troca de
+ * Mac, serviço em outro Mac, lease atrasado).
+ */
+private fun DashboardState.forMac(mac: MacDevice): DashboardState =
+    if (this.mac?.id == mac.id) {
+        this
+    } else {
+        DashboardState(mac = mac, connection = ConnectionState.CONNECTING)
+    }
+
 @Composable
 private fun rememberContainer() =
     (LocalContext.current.applicationContext as PainelMacApp).container
+
+/**
+ * Segura o lease do stream enquanto a tela está na composição. Liberar na
+ * saída usa a graça do repositório (rotação/troca de tela não reinicia);
+ * desabilitar (proteção/sob demanda) libera na hora.
+ */
+@Composable
+private fun StreamLeaseEffect(
+    consumer: StreamConsumer,
+    mac: MacDevice,
+    intervalSeconds: Int,
+    enabled: Boolean = true,
+    wakeTick: Int = 0,
+) {
+    val container = rememberContainer()
+    LaunchedEffect(
+        mac.socketKey, intervalSeconds, enabled, wakeTick,
+    ) {
+        if (enabled && intervalSeconds > 0) {
+            container.repository.acquire(consumer, mac, intervalSeconds)
+        } else {
+            container.repository.release(consumer, immediate = true)
+        }
+    }
+    DisposableEffect(consumer) {
+        onDispose { container.repository.release(consumer) }
+    }
+}
 
 @Composable
 private fun KeepScreenOnEffect(enabled: Boolean) {
@@ -121,10 +166,9 @@ fun DashboardScreen(
     onOpenSettings: () -> Unit,
 ) {
     val container = rememberContainer()
-    val state by container.repository.state.collectAsState()
-    LaunchedEffect(mac.id) {
-        container.repository.start(mac, intervalSeconds = 1)
-    }
+    val rawState by container.repository.state.collectAsState()
+    val state = rawState.forMac(mac)
+    StreamLeaseEffect(StreamConsumer.DASHBOARD, mac, intervalSeconds = 1)
     KeepScreenOnEffect(settings.keepScreenOn)
 
     Scaffold(
@@ -138,7 +182,7 @@ fun DashboardScreen(
                 },
                 actions = {
                     ConnectionChip(state.connection)
-                    TextButton(onClick = { container.repository.refreshNow() }) {
+                    TextButton(onClick = { container.repository.refreshNow(StreamConsumer.DASHBOARD) }) {
                         Text(stringResource(R.string.refresh))
                     }
                     TextButton(onClick = onOpenSettings) {
@@ -380,10 +424,13 @@ private fun ApiVersionNotice(state: DashboardState) {
 @Composable
 private fun UpdatedAgoText(state: DashboardState) {
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1_000)
-            nowMs = System.currentTimeMillis()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                nowMs = System.currentTimeMillis()
+                delay(5_000)
+            }
         }
     }
     val last = state.lastUpdatedMs
@@ -414,17 +461,18 @@ fun DetailScreen(
     onBack: () -> Unit,
 ) {
     val container = rememberContainer()
-    val state by container.repository.state.collectAsState()
-    LaunchedEffect(mac.id) {
-        container.repository.start(mac, intervalSeconds = 1)
-    }
+    val rawState by container.repository.state.collectAsState()
+    val state = rawState.forMac(mac)
+    StreamLeaseEffect(StreamConsumer.DASHBOARD, mac, intervalSeconds = 1)
     var windowMinutes by rememberSaveable { mutableIntStateOf(5) }
     var historySeries by remember {
         mutableStateOf<List<Pair<List<Double>, List<Double>>>>(emptyList())
     }
     var historyError by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(mac.id, kind, windowMinutes) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(mac.id, kind, windowMinutes, lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
         historyError = false
         if (windowMinutes > 5) {
             when (val result = container.repository.fetchHistory(
@@ -447,6 +495,7 @@ fun DetailScreen(
                 }
                 else -> historyError = true
             }
+        }
         }
     }
 
@@ -808,22 +857,30 @@ fun ProcessesScreen(
     onBack: () -> Unit,
 ) {
     val container = rememberContainer()
+    // Processos segura o lease do dashboard: stream/alertas continuam e a
+    // suspensão em segundo plano vale também aqui.
+    StreamLeaseEffect(StreamConsumer.DASHBOARD, mac, intervalSeconds = 1)
     var sort by rememberSaveable { mutableStateOf("cpu") }
     var query by rememberSaveable { mutableStateOf("") }
     var processes by remember { mutableStateOf<List<ProcessDto>>(emptyList()) }
     var error by rememberSaveable { mutableStateOf(false) }
     var refreshTick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(mac.id, sort, refreshTick) {
-        while (true) {
-            when (val result = container.repository.fetchProcesses(mac, sort)) {
-                is ApiResult.Success -> {
-                    processes = result.data.processes
-                    error = false
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(mac.id, sort, refreshTick, lifecycleOwner) {
+        // Sem rede com a tela apagada/em segundo plano.
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                when (val result = container.repository.fetchProcesses(mac, sort)) {
+                    is ApiResult.Success -> {
+                        // pid duplicado do agente derrubaria a LazyColumn.
+                        processes = Dedupe.by(result.data.processes) { it.pid }
+                        error = false
+                    }
+                    else -> error = true
                 }
-                else -> error = true
+                delay(3_000)
             }
-            delay(3_000)
         }
     }
 
@@ -925,7 +982,7 @@ private fun ProcessRow(process: ProcessDto, settings: AppSettings) {
                 )
                 Text(
                     text = stringResource(R.string.process_pid, process.pid) +
-                        if (process.user.isNotBlank()) {
+                        if (!process.user.isNullOrBlank()) {
                             " · " + stringResource(
                                 R.string.process_user, process.user,
                             )
@@ -1007,7 +1064,8 @@ fun PanelScreen(
     onExit: () -> Unit,
 ) {
     val container = rememberContainer()
-    val state by container.repository.state.collectAsState()
+    val rawState by container.repository.state.collectAsState()
+    val state = rawState.forMac(mac)
     val context = LocalContext.current
     val activity = context as? Activity
     val view = LocalView.current
@@ -1018,6 +1076,56 @@ fun PanelScreen(
     var previousSelection by remember { mutableStateOf<PowerSelection?>(null) }
     var protectionShownSinceMs by remember { mutableStateOf<Long?>(null) }
     var topProcesses by remember { mutableStateOf<List<ProcessDto>>(emptyList()) }
+    var wakeTick by remember { mutableIntStateOf(0) }
+    val panelEnteredMs = remember { System.currentTimeMillis() }
+
+    // Sob demanda: acender a tela (ou voltar ao app) reseta o prazo e
+    // busca na hora, segurando a tela por screenOnSeconds.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        fun wake() {
+            // Tela acendeu com o painel fora de vista: não acorda nada
+            // (nem mexe no stream do serviço).
+            if (!lifecycleOwner.lifecycle.currentState
+                    .isAtLeast(Lifecycle.State.STARTED)
+            ) {
+                return
+            }
+            lastTouchMs = System.currentTimeMillis()
+            nowMs = lastTouchMs
+            wakeTick++
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action == Intent.ACTION_SCREEN_ON ||
+                    intent?.action == Intent.ACTION_USER_PRESENT
+                ) {
+                    wake()
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        try {
+            context.registerReceiver(receiver, filter)
+        } catch (error: Exception) {
+            // Sem receiver neste aparelho; ON_START abaixo ainda acorda.
+        }
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) wake()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            try {
+                context.unregisterReceiver(receiver)
+            } catch (error: IllegalArgumentException) {
+                // Já removido.
+            }
+        }
+    }
 
     val selection = PowerProfileSelector.resolve(
         profileChoice = settings.panel.profile,
@@ -1042,15 +1150,34 @@ fun PanelScreen(
     val onDemandDeadlineMs = lastTouchMs + selection.screenOnSeconds * 1_000L
     val onDemandExpired = selection.displayMode == DisplayMode.ON_DEMAND &&
         nowMs >= onDemandDeadlineMs
-    val macUnreachableLong = state.lastUpdatedMs?.let {
-        nowMs - it > 300_000 && state.connection != ConnectionState.CONNECTED
-    } ?: false
+    // Mac inacessível há mais de 5 min (contando da última amostra, da
+    // entrada no painel ou do último toque/acordar, o que for mais recente).
+    val unreachableSinceMs = maxOf(
+        state.lastUpdatedMs ?: panelEnteredMs,
+        lastTouchMs,
+    )
+    val macUnreachableLong = nowMs - unreachableSinceMs > 300_000 &&
+        state.connection != ConnectionState.CONNECTED
+    // Na bateria, inacessível há muito tempo libera a tela e para a rede
+    // até o próximo toque/acordar; na tomada só escurece (brilho mínimo).
+    val unreachableBatterySaver = macUnreachableLong && !tabletBattery.plugged
 
-    // Relógio de 1 s só para "atualizado há" e prazos; sem animação contínua.
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1_000)
-            nowMs = System.currentTimeMillis()
+    // Relógio no ritmo do perfil: 1 s só perto de um prazo (ativo, sob
+    // demanda, proteção); ocioso acorda no máximo a cada 30 s.
+    val tickMs = when {
+        protection -> 1_000L
+        selection.displayMode == DisplayMode.ON_DEMAND && !onDemandExpired ->
+            (onDemandDeadlineMs - nowMs).coerceIn(250L, 5_000L)
+        active -> (lastTouchMs + PollingScheduler.ACTIVE_WINDOW_MS - nowMs)
+            .coerceIn(250L, 5_000L)
+        else -> (maxOf(intervalSeconds, 5) * 1_000L).coerceAtMost(30_000L)
+    }
+    LaunchedEffect(tickMs, lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(tickMs)
+                nowMs = System.currentTimeMillis()
+            }
         }
     }
 
@@ -1098,7 +1225,10 @@ fun PanelScreen(
     }
 
     // Brilho só da janela, sem permissão especial.
-    LaunchedEffect(selection.profile, active, night, macUnreachableLong) {
+    LaunchedEffect(
+        selection.profile, active, night, macUnreachableLong,
+        tabletBattery.plugged,
+    ) {
         val window = activity?.window ?: return@LaunchedEffect
         val brightness = when {
             macUnreachableLong && tabletBattery.plugged -> 0.01f
@@ -1111,6 +1241,7 @@ fun PanelScreen(
 
     // Tela acesa conforme o modo; sem wake lock.
     val keepOn = when {
+        unreachableBatterySaver -> false
         protection -> protectionShownSinceMs?.let { nowMs - it < 10_000 } ?: true
         selection.displayMode == DisplayMode.ALWAYS_VISIBLE -> true
         else -> !onDemandExpired
@@ -1120,35 +1251,64 @@ fun PanelScreen(
         onDispose { view.keepScreenOn = false }
     }
 
-    // Rede: nada com a tela liberada/apagada, nada em Proteção.
-    LaunchedEffect(mac.id, intervalSeconds, protection, onDemandExpired) {
-        when {
-            protection -> {
-                if (protectionShownSinceMs == null) {
-                    protectionShownSinceMs = System.currentTimeMillis()
-                }
-                container.repository.pause()
+    // Rede pelo lease do painel: nada com a tela liberada/apagada, nada em
+    // Proteção, nada com o Mac inacessível há muito tempo na bateria.
+    LaunchedEffect(protection) {
+        if (protection && protectionShownSinceMs == null) {
+            protectionShownSinceMs = System.currentTimeMillis()
+        }
+    }
+    StreamLeaseEffect(
+        consumer = StreamConsumer.PANEL,
+        mac = mac,
+        intervalSeconds = intervalSeconds,
+        enabled = !protection && !onDemandExpired &&
+            !unreachableBatterySaver && intervalSeconds > 0,
+        wakeTick = wakeTick,
+    )
+    // Acordar busca na hora se a última amostra já venceu o intervalo.
+    LaunchedEffect(wakeTick) {
+        if (wakeTick > 0 && !protection && !onDemandExpired &&
+            intervalSeconds > 0 &&
+            lifecycleOwner.lifecycle.currentState
+                .isAtLeast(Lifecycle.State.STARTED) &&
+            rawState.mac?.id == mac.id
+        ) {
+            val last = state.lastUpdatedMs
+            if (last == null ||
+                System.currentTimeMillis() - last > intervalSeconds * 1_000L
+            ) {
+                container.repository.refreshNow(
+                    onlyConsumer = StreamConsumer.PANEL,
+                )
             }
-            onDemandExpired -> container.repository.pause()
-            intervalSeconds <= 0 -> container.repository.pause()
-            else -> container.repository.start(mac, intervalSeconds)
         }
     }
     LaunchedEffect(protection) {
         if (!protection) protectionShownSinceMs = null
     }
 
-    // Top 5 processos no ritmo do perfil (no máximo a cada 15 s).
-    LaunchedEffect(mac.id, intervalSeconds, protection, onDemandExpired) {
-        if (protection || onDemandExpired || intervalSeconds <= 0) {
+    // Top 5 processos no ritmo do perfil (no máximo a cada 15 s), só com a
+    // tela acesa e o painel em primeiro plano; acordar busca na hora.
+    LaunchedEffect(
+        mac.id, intervalSeconds, protection, onDemandExpired,
+        unreachableBatterySaver, wakeTick, lifecycleOwner,
+    ) {
+        if (protection || onDemandExpired || unreachableBatterySaver ||
+            intervalSeconds <= 0
+        ) {
             return@LaunchedEffect
         }
-        while (true) {
-            val result = container.repository.fetchProcesses(mac, "cpu", limit = 5)
-            if (result is ApiResult.Success) {
-                topProcesses = result.data.processes
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val result = container.repository.fetchProcesses(
+                    mac, "cpu", limit = 5,
+                )
+                if (result is ApiResult.Success) {
+                    topProcesses = Dedupe.by(result.data.processes) { it.pid }
+                }
+                delay(maxOf(intervalSeconds, 15) * 1_000L)
             }
-            delay(maxOf(intervalSeconds, 15) * 1_000L)
         }
     }
 

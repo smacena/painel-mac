@@ -147,19 +147,52 @@ class PhoneHistory(
 
     fun restorePhone(items: List<PhoneClipboardItem>, nowMs: Long) {
         phone.clear()
-        phone.addAll(items.sortedByDescending { it.timestampMs })
+        phone.addAll(
+            sanitizeRestored(items)
+                .filter { it.timestampMs <= nowMs + FUTURE_SKEW_MS }
+                .sortedByDescending { it.timestampMs },
+        )
         pruneExpired(nowMs)
         while (phone.size > maxPhoneItems) phone.removeAt(phone.lastIndex)
     }
 
     fun restorePinned(items: List<PhoneClipboardItem>) {
         pinned.clear()
-        pinned.addAll(items.sortedByDescending { it.timestampMs })
+        pinned.addAll(
+            sanitizeRestored(items).sortedByDescending { it.timestampMs },
+        )
         while (pinned.size > maxPinnedItems) pinned.removeAt(pinned.lastIndex)
+    }
+
+    /** Arquivo adulterado/corrompido não injeta item gigante nem duplicado. */
+    private fun sanitizeRestored(
+        items: List<PhoneClipboardItem>,
+    ): List<PhoneClipboardItem> {
+        val seenIds = mutableSetOf<String>()
+        val seenTexts = mutableSetOf<String>()
+        return items.filter { item ->
+            item.id.isNotBlank() && item.text.isNotBlank() &&
+                item.text.length <= ClipboardFilter.MAX_ITEM_BYTES &&
+                item.timestampMs > 0 &&
+                seenIds.add(item.id) && seenTexts.add(item.text)
+        }.map { item ->
+            item.copy(
+                kind = if (item.kind in KNOWN_KINDS) {
+                    item.kind
+                } else {
+                    ClipboardFilter.kindOf(item.text)
+                },
+            )
+        }
     }
 
     /** Devolve false se já houver 20 fixados (e o texto não estiver fixado). */
     fun pin(text: String, nowMs: Long, newId: String): Boolean {
+        if (text.isBlank() ||
+            text.toByteArray(Charsets.UTF_8).size > ClipboardFilter.MAX_ITEM_BYTES
+        ) {
+            return false
+        }
         val existing = pinned.firstOrNull { it.text == text }
         if (existing != null) {
             pinned.remove(existing)
@@ -189,11 +222,31 @@ class PhoneHistory(
 
     fun clearPinned() = pinned.clear()
 
+    fun clearAll() {
+        phone.clear()
+        pinned.clear()
+    }
+
+    /** Cópia exata para rollback se a persistência falhar. */
+    fun snapshotLists(): Pair<List<PhoneClipboardItem>, List<PhoneClipboardItem>> =
+        phone.toList() to pinned.toList()
+
+    fun restoreLists(
+        snapshot: Pair<List<PhoneClipboardItem>, List<PhoneClipboardItem>>,
+    ) {
+        phone.clear()
+        phone.addAll(snapshot.first)
+        pinned.clear()
+        pinned.addAll(snapshot.second)
+    }
+
     private fun pruneExpired(nowMs: Long) {
         phone.removeAll { nowMs - it.timestampMs > expireMs }
     }
 
     companion object {
+        private val KNOWN_KINDS = setOf("text", "url", "email")
+        private const val FUTURE_SKEW_MS = 5L * 60 * 1000
         const val MAX_PHONE_ITEMS = 100
         const val MAX_PINNED_ITEMS = 20
         const val EXPIRE_MS = 24L * 60 * 60 * 1000
@@ -225,6 +278,8 @@ data class PanelItem(
     val timestampMs: Long,
     val imageWidth: Int? = null,
     val imageHeight: Int? = null,
+    /** Mac dono do item (itens locais: null). Ações usam o dono, não a aba. */
+    val ownerMacId: String? = null,
 ) {
     val isImage: Boolean get() = kind == "image"
 }
@@ -270,10 +325,27 @@ object ClipboardPanelLogic {
         return PasteDecision.Paste(fetched)
     }
 
-    /** Blocos de até 8000 caracteres para o commitText. */
+    /**
+     * Blocos de até 8000 caracteres para o commitText, nunca partindo um
+     * par de surrogates (emoji) entre dois blocos.
+     */
     fun chunkText(text: String, chunkSize: Int = 8000): List<String> {
         if (text.isEmpty()) return emptyList()
-        return text.chunked(chunkSize.coerceAtLeast(1))
+        val size = chunkSize.coerceAtLeast(1)
+        if (text.length <= size) return listOf(text)
+        val chunks = mutableListOf<String>()
+        var start = 0
+        while (start < text.length) {
+            var end = minOf(start + size, text.length)
+            if (end < text.length && end > start + 1 &&
+                text[end - 1].isHighSurrogate() && text[end].isLowSurrogate()
+            ) {
+                end -= 1
+            }
+            chunks += text.substring(start, end)
+            start = end
+        }
+        return chunks
     }
 }
 
@@ -313,5 +385,33 @@ object TempFileCleaner {
             if (file.isFile && file.delete()) removed++
         }
         return removed
+    }
+}
+
+/**
+ * Merge do snapshot HTTP com eventos do socket recebidos durante a carga:
+ * item que chegou por evento não some porque o snapshot é mais velho, e
+ * remoção/limpeza durante a carga não ressuscita item.
+ */
+object ClipboardSnapshotMerge {
+    fun <T> merge(
+        server: List<T>,
+        current: List<T>,
+        idOf: (T) -> Long,
+        addedIds: Set<Long>,
+        removedIds: Set<Long>,
+        cleared: Boolean,
+    ): List<T> {
+        if (cleared) {
+            // Só sobrevivem itens presentes agora e vindos de evento
+            // (chegaram depois da limpeza ou o snapshot os traria de volta).
+            return current.filter { idOf(it) in addedIds }
+        }
+        val serverIds = server.map(idOf).toSet()
+        val fromEvents = current.filter {
+            idOf(it) in addedIds && idOf(it) !in serverIds &&
+                idOf(it) !in removedIds
+        }
+        return fromEvents + server.filter { idOf(it) !in removedIds }
     }
 }

@@ -28,9 +28,13 @@ Levantado por diagnóstico em 20/12/2026. Não adivinhe versões nem caminhos.
 
 ## Regras derivadas
 
-1. **Python 3.13** (`requires-python = ">=3.11,<3.14"`). O `install.sh`
-   escolhe nesta ordem: `$PAINELMAC_PYTHON`, `/opt/homebrew/bin/python3.13`,
-   python.org 3.13, `python3` do PATH; recusa `/usr/bin/python3` e o 3.14.
+1. **Instalação principal no Mac é o app** (`PainelMac.dmg` da release
+   `v1.0.0`, agente embutido, sem Python). A alternativa `install.sh`
+   usa **Python 3.11–3.13** (recomendado 3.13; `requires-python = ">=3.11,<3.14"`), escolhido
+   nesta ordem: `$PAINELMAC_PYTHON`, `/opt/homebrew/bin/python3.13`,
+   python.org 3.13, `python3` do PATH; recusa `/usr/bin/python3` e o
+   3.14. `PAINELMAC_HOME`/`PAINELMAC_PORT` definidos na instalação são
+   gravados no plist do launchd.
 2. **Disco principal é `/System/Volumes/Data`**, mesmo com a marca
    `nobrowse`; Recovery e volumes do simulador ficam fora da lista.
 3. **APK no GitHub Actions** (`ubuntu-latest`, JDK 17). Nada de Android SDK
@@ -73,15 +77,64 @@ Configurações → Opções do dispositivo: toque 7 vezes em "Número de série
 ative **Depuração ADB**, conecte o cabo e aceite a janela no tablet. Depois:
 `adb install -r app-debug.apk`.
 
-## Keystore de assinatura (release, opcional)
+## Keystore de assinatura (release, opcional) — estado real do CI
+
+Hoje o CI publica **o APK debug** (na release `v1.0.0` e, quando a cota
+permite, como artifact). Ele também roda `assembleRelease` **sem
+assinatura**, só para validar R8/shrink a cada build; esse APK release
+**não é publicado** e, sem assinatura, nem instala.
+
+O `android/app/build.gradle.kts` já sabe assinar o release se as variáveis
+de ambiente `KEYSTORE_PATH`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` e
+`KEY_PASSWORD` estiverem presentes — mas o workflow **ainda não** decodifica
+nenhum secret nem define essas variáveis. Ou seja: cadastrar secrets
+`KEYSTORE_BASE64` etc. no GitHub, sozinho, **não assina nada**. Para passar
+a publicar release assinado é preciso, numa mudança futura do CI:
+
+1. gerar a keystore (comando abaixo) e guardá-la fora do Git;
+2. cadastrar os secrets no repositório;
+3. adicionar ao workflow o passo que decodifica a keystore para um arquivo
+   temporário e exporta as quatro variáveis acima para o Gradle;
+4. publicar o `app-release.apk` em vez do debug.
+
+Atenção à troca de assinatura: o Fire já tem o APK debug instalado. Um APK
+assinado com outra chave **não atualiza por cima** — seria preciso
+desinstalar antes (perdendo o pareamento salvo no app) ou manter o debug
+para sempre. Para uso pessoal num aparelho só, o debug é aceitável; a
+decisão é consciente, não um esquecimento.
 
 ```bash
 keytool -genkeypair -v -keystore painel-mac.jks -alias painelmac \
   -keyalg RSA -keysize 2048 -validity 10000
 ```
 
-`-genkeypair` gera o par de chaves; `-keystore` é o arquivo (fora do Git);
-`-alias` nomeia a chave; `-validity` é em dias. Para o CI assinar o
-release, cadastre os secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`,
-`KEY_ALIAS` e `KEY_PASSWORD`. Sem eles, o CI publica o APK debug, que já
-instala no Fire.
+`-genkeypair` gera o par de chaves; `-keystore` é o arquivo (fora do Git,
+o `.gitignore` já barra `*.jks`/`*.keystore`); `-alias` nomeia a chave;
+`-validity` é em dias.
+
+## CI (resumo)
+
+`.github/workflows/ci.yml`: o job `agent` (ruff, pytest, sintaxe de
+web/scripts/`build-app.sh`/contratos, `pip-audit==2.10.1` nos dois
+requirements, sem `|| true`) roda primeiro. Os jobs `android`
+(ubuntu) e `macos-app` (`macos-15`: compila o `PainelMac.app`/`.dmg`,
+smoke de `--version`, assinatura, `diagnose`/`pair` do agente embutido
+e health em modo demo) têm `needs: agent`, então a release só é
+publicada se o agente passar.
+
+- **Release `v1.0.0` é o canal atual** (decisão do usuário): push na
+  `main` republica `app-debug.apk` e `PainelMac.dmg` nela, com título
+  e notas atualizados (data + commit); push de tag `v*` publica na
+  própria tag. Sem artifact entre jobs (cota) — cada job publica o
+  arquivo que ele mesmo compilou.
+- **Token em PR:** os jobs que publicam têm `contents: write`, mas o
+  checkout usa `persist-credentials: false` em todos os jobs (o token
+  não fica no `.git/config` para código de PR ler) e o `GH_TOKEN` só
+  é citado nos passos de release, que só rodam em push.
+- **Corrida main × tag / APK × DMG:** em push, `android` e
+  `macos-app` dividem o grupo de concorrência `painel-mac-release`
+  (sem cancelar): publicar na mesma release nunca corre em paralelo.
+
+O comportamento real no Mac (Gatekeeper, firewall, login item,
+clipboard) continua sendo conferido manualmente no aparelho
+(checklist em `DECISOES.md`).

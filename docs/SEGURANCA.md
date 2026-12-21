@@ -5,8 +5,9 @@
 Uso pessoal, um dono, rede doméstica considerada confiável. Quem tem um
 token válido e acesso à rede lê as métricas do Mac — e, se o recurso
 estiver ligado, o histórico da área de transferência. Não há contas, nuvem
-nem controle remoto: **nenhuma rota altera o Mac**. As únicas escritas são
-os `DELETE` do histórico, que apagam só a memória do próprio agente.
+nem controle remoto: **nenhuma rota executa comando nem altera arquivos do
+Mac**. As únicas escritas são apagar itens do histórico (memória do
+próprio agente) e revogar dispositivos (o cadastro do próprio agente).
 
 ## Decisões
 
@@ -20,9 +21,27 @@ os `DELETE` do histórico, que apagam só a memória do próprio agente.
   código: uma foto do terminal depois da validade não dá acesso.
 - **Limite de tentativas:** 10 tokens inválidos em 1 minuto do mesmo IP →
   `429` por 5 minutos.
-- **Logs** nunca contêm token, código nem conteúdo copiado (só contagens e
-  tamanhos), com rotação de 5 arquivos de 1 MB.
+- **Logs** nunca contêm token, código de pareamento nem conteúdo copiado.
+  O log principal é `~/Library/Logs/painel-mac/agent.log`, com rotação de
+  5 arquivos de 1 MB; `agent.out.log`/`agent.err.log` (launchd) só recebem
+  o que sair antes de o log abrir, porque o serviço roda com
+  `PAINELMAC_NO_CONSOLE_LOG=1` para não duplicar cada linha. O nome do
+  aparelho pareado aparece no log ("Novo dispositivo pareado: ...") — é o
+  nome que o próprio aparelho informou, nada além disso. Pelo app da
+  barra de menus, a saída do agente filho vai para
+  `~/Library/Logs/painel-mac/app-agent.log` (permissão `600`, pasta
+  `700`), com rotação simples: ao passar de 1 MB vira `app-agent.log.1`
+  (também `600`) na próxima abertura do app — no máximo dois arquivos,
+  sem crescimento infinito.
 - **mDNS** anuncia nome e porta, nunca o token.
+- **Token no WebSocket** vai na query string (`?token=...`), porque o
+  navegador não permite header de autenticação em WebSocket. Por isso o
+  log de acesso HTTP do servidor fica desligado: nenhum log grava a URL
+  com a query, e o token não vaza para `agent.log` por esse caminho.
+- **`PAINELMAC_TOKEN`** (opcional, só para `painelmac clipboard clear` usar
+  o DELETE autenticado em vez do arquivo de pedido local): quem lê o
+  ambiente do processo lê o token — prefira o arquivo de pedido, que só
+  exige acesso à pasta `~/.painel-mac` (700).
 - **No Android**, tokens e históricos locais ficam criptografados com chave
   do Keystore (AES-GCM); backup do app desligado.
 
@@ -57,3 +76,26 @@ os `DELETE` do histórico, que apagam só a memória do próprio agente.
 - Temperatura via `powermetrics` (opcional, desligado) exige regra de
   sudoers restrita a esse comando; confira o caminho com
   `which powermetrics` antes de criar a regra.
+
+## Logs antigos e atualização
+
+Versões anteriores à máscara de tokens podiam gravar a URL do
+WebSocket — com `?token=...` — em `agent.err.log`. Se você atualizou
+de uma versão antiga, trate os tokens que existiam na época como
+expostos para quem lê os logs da sua máquina: **revogue e repareie**
+os aparelhos (`painelmac devices revoke <id>`, ou `revoke --all` e
+parear de novo) e **limpe os logs antigos**
+(`~/Library/Logs/painel-mac/`, incluindo `app-agent.log` e os
+rotacionados) depois de atualizar. As versões atuais não gravam token
+em log nenhum (ver Decisões acima).
+
+## Supply chain do build
+
+As dependências Python são fixadas por versão e auditadas com
+`pip-audit` no CI (inclusive o ambiente de build do app no Mac, com
+pyobjc e PyInstaller), mas ainda **sem lock com hashes**
+(`--require-hashes`): um artefato trocado no índice com a mesma
+versão não seria detectado. As GitHub Actions são referenciadas por
+tag, não por SHA, e o wrapper do Gradle é gerado no CI sem
+`distributionSha256Sum`. Riscos conhecidos e os passos manuais para
+fechar cada um estão em [`DECISOES.md`](DECISOES.md) (rodada 3).

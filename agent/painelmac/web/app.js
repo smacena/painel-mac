@@ -3,6 +3,9 @@
 
 const TOKEN_KEY = "painelmac_token";
 const RECONNECT_DELAYS = [1000, 2000, 4000, 8000, 15000];
+/* 4429 (rate limit) e 1013 (conexões demais): esperar bem mais antes de
+   tentar de novo, senão a reconexão só alimenta o bloqueio. */
+const LONG_RECONNECT_DELAY = 60000;
 
 /* ---------- formatação pt-BR (seção 8.1) ---------- */
 const format = {
@@ -86,13 +89,19 @@ const api = {
   },
   async request(path, options) {
     const opts = options || {};
+    /* Captura o token DESTA requisição: um 401 atrasado (requisição feita
+       com o token antigo, respondida depois de um novo pareamento) não
+       pode apagar o token novo nem derrubar o dashboard atual. */
+    const requestToken = api.token();
     opts.headers = Object.assign({}, opts.headers, {
-      Authorization: "Bearer " + api.token(),
+      Authorization: "Bearer " + requestToken,
     });
     const response = await fetch(path, opts);
     if (response.status === 401) {
-      localStorage.removeItem(TOKEN_KEY);
-      showPairing("Token inválido. Pareie de novo com um código novo.");
+      if (requestToken && api.token() === requestToken) {
+        localStorage.removeItem(TOKEN_KEY);
+        showPairing("Token inválido. Pareie de novo com um código novo.");
+      }
       throw new Error("unauthorized");
     }
     return response;
@@ -111,6 +120,26 @@ let socket = null;
 let reconnectAttempt = 0;
 let reconnectTimer = null;
 let clipboardEnabled = false;
+let thumbUrls = []; /* object URLs das miniaturas, revogadas ao recarregar */
+/* O que já carregou com sucesso nesta sessão de pareamento. Se a primeira
+   carga falhar (rede oscilando), a reconexão do WebSocket refaz só o que
+   falta — sem isso o painel ficava sem nome/clipboard até recarregar. */
+let infoLoaded = false;
+let historyLoaded = false;
+let clipboardLoaded = false;
+let dashboardDataLoading = false;
+/* Geração da lista do clipboard: cada loadClipboard invalida o anterior.
+   Resposta atrasada de uma geração velha não sobrescreve a lista nova nem
+   revoga/registra object URLs fora de hora. */
+let clipboardGeneration = 0;
+
+function resetDashboardData() {
+  infoLoaded = false;
+  historyLoaded = false;
+  clipboardLoaded = false;
+  clipboardEnabled = false;
+  clipboardGeneration += 1;
+}
 
 function setConnection(state, label) {
   const chip = el("conn-state");
@@ -118,16 +147,35 @@ function setConnection(state, label) {
   chip.className = "chip " + (state === "on" ? "chip-on" : state === "wait" ? "chip-wait" : "chip-off");
 }
 
+function clearReconnectTimer() {
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+function closeSocket() {
+  if (socket) {
+    const old = socket;
+    socket = null;
+    old.onopen = null;
+    old.onmessage = null;
+    old.onclose = null;
+    old.onerror = null;
+    old.close();
+  }
+}
+
 function showPairing(message) {
   el("pair-card").hidden = false;
   el("dashboard").hidden = true;
   setConnection("off", "Token inválido");
   if (message) el("pair-error").textContent = message;
-  if (socket) {
-    socket.onclose = null;
-    socket.close();
-    socket = null;
-  }
+  /* Sem timer/socket pendentes: nada reconecta por trás do pareamento. */
+  clearReconnectTimer();
+  closeSocket();
+  reconnectAttempt = 0;
+  resetDashboardData();
 }
 
 function showDashboard() {
@@ -251,14 +299,30 @@ async function copyText(text, button) {
   setTimeout(() => { button.textContent = "Copiar"; }, 2000);
 }
 
+function showClipError(message) {
+  el("clip-error").textContent = message;
+}
+
 async function loadClipboard() {
   if (!clipboardEnabled) return;
+  const generation = ++clipboardGeneration;
+  const isCurrent = () => generation === clipboardGeneration;
   let data;
   try {
     data = await api.json("/api/v1/clipboard?limit=50");
   } catch (err) {
+    /* 401 já removeu o token e voltou ao pareamento; o resto é avisado.
+       Geração velha não mostra erro por cima da lista nova. */
+    if (isCurrent() && api.token()) {
+      showClipError("Não foi possível atualizar a lista. Confira a rede.");
+    }
     return;
   }
+  if (!isCurrent()) return; /* outra carga começou depois: esta é velha */
+  clipboardLoaded = true;
+  showClipError("");
+  thumbUrls.forEach((url) => URL.revokeObjectURL(url));
+  thumbUrls = [];
   const list = el("clip-list");
   list.innerHTML = "";
   el("clip-empty").hidden = data.items.length > 0;
@@ -269,12 +333,27 @@ async function loadClipboard() {
       const img = document.createElement("img");
       img.className = "clip-thumb";
       img.alt = "Imagem copiada no Mac";
-      fetch("/api/v1/clipboard/" + item.id + "/thumbnail", {
-        headers: { Authorization: "Bearer " + api.token() },
-      })
-        .then((r) => r.blob())
-        .then((blob) => { img.src = URL.createObjectURL(blob); })
-        .catch(() => {});
+      api.request("/api/v1/clipboard/" + item.id + "/thumbnail")
+        .then((response) => {
+          if (!response.ok) throw new Error("http " + response.status);
+          return response.blob();
+        })
+        .then((blob) => {
+          const url = URL.createObjectURL(blob);
+          if (!isCurrent()) {
+            /* Lista já foi substituída: revoga já, sem registrar na
+               lista nova (senão revogaria a miniatura errada depois). */
+            URL.revokeObjectURL(url);
+            return;
+          }
+          thumbUrls.push(url);
+          img.src = url;
+        })
+        .catch(() => {
+          if (!isCurrent()) return;
+          img.remove();
+          if (api.token()) showClipError("Não foi possível carregar uma miniatura.");
+        });
       li.appendChild(img);
     } else {
       const preview = document.createElement("div");
@@ -299,14 +378,22 @@ async function loadClipboard() {
       download.href = "#";
       download.addEventListener("click", async (event) => {
         event.preventDefault();
-        const response = await api.request("/api/v1/clipboard/" + item.id + "/image");
-        const blob = await response.blob();
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = download.download;
-        link.click();
-        URL.revokeObjectURL(url);
+        try {
+          const response = await api.request("/api/v1/clipboard/" + item.id + "/image");
+          if (!response.ok) throw new Error("http " + response.status);
+          const blob = await response.blob();
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = download.download;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          /* Revogar na hora pode cancelar o download em alguns navegadores. */
+          setTimeout(() => URL.revokeObjectURL(url), 4000);
+        } catch (err) {
+          if (api.token()) showClipError("Não foi possível baixar a imagem.");
+        }
       });
       buttons.appendChild(download);
     } else {
@@ -314,12 +401,21 @@ async function loadClipboard() {
       copy.type = "button";
       copy.textContent = "Copiar";
       copy.addEventListener("click", async () => {
-        let text = item.preview;
-        if (item.truncated) {
+        /* Nunca colar a prévia: ela é achatada (quebras de linha viram
+           espaço) e pode estar truncada. Busca sempre o texto completo;
+           se a busca falhar, avisa em vez de colar a prévia. */
+        copy.disabled = true;
+        try {
           const full = await api.json("/api/v1/clipboard/" + item.id);
-          text = full.text;
+          await copyText(full.text, copy);
+        } catch (err) {
+          if (api.token()) {
+            copy.textContent = "Não foi possível copiar";
+            setTimeout(() => { copy.textContent = "Copiar"; }, 2000);
+          }
+        } finally {
+          copy.disabled = false;
         }
-        copyText(text, copy);
       });
       buttons.appendChild(copy);
     }
@@ -327,8 +423,16 @@ async function loadClipboard() {
     remove.type = "button";
     remove.textContent = "Apagar";
     remove.addEventListener("click", async () => {
-      await api.request("/api/v1/clipboard/" + item.id, { method: "DELETE" });
-      loadClipboard();
+      remove.disabled = true;
+      try {
+        const response = await api.request("/api/v1/clipboard/" + item.id, { method: "DELETE" });
+        if (!response.ok) throw new Error("http " + response.status);
+        loadClipboard();
+      } catch (err) {
+        if (api.token()) showClipError("Não foi possível apagar o item.");
+      } finally {
+        remove.disabled = false;
+      }
     });
     buttons.appendChild(remove);
     li.appendChild(buttons);
@@ -338,86 +442,172 @@ async function loadClipboard() {
 
 /* ---------- WebSocket com reconexão 1/2/4/8/15 s ---------- */
 function connectSocket() {
+  /* Nunca dois timers nem dois sockets: cancela o pendente e fecha o
+     anterior antes de abrir outro (ex.: parear de novo com reconexão
+     agendada). */
+  clearReconnectTimer();
+  closeSocket();
   const scheme = location.protocol === "https:" ? "wss" : "ws";
+  /* Token capturado na abertura: um fechamento 4401 atrasado deste socket
+     não pode apagar um token novo de um pareamento posterior. */
+  const socketToken = api.token();
   const url = scheme + "://" + location.host +
-    "/api/v1/ws/stats?token=" + encodeURIComponent(api.token()) + "&interval_ms=1000";
+    "/api/v1/ws/stats?token=" + encodeURIComponent(socketToken) + "&interval_ms=1000";
   setConnection("wait", "Conectando…");
-  socket = new WebSocket(url);
-  socket.onopen = () => {
-    reconnectAttempt = 0;
-    setConnection("on", "Conectado");
+  const ws = new WebSocket(url);
+  socket = ws;
+  ws.onopen = () => {
+    if (socket !== ws) return;
+    /* Abrir não basta: o agente pode fechar logo em seguida (1013/4429).
+       O backoff só zera na primeira mensagem válida (onmessage). */
+    setConnection("wait", "Conectando…");
   };
-  socket.onmessage = (event) => {
-    const message = JSON.parse(event.data);
-    if (message.type === "stats") {
-      setConnection("on", "Conectado");
-      renderStats(message.data);
-    }
-  };
-  socket.onclose = (event) => {
-    socket = null;
-    if (event.code === 4401) {
-      localStorage.removeItem(TOKEN_KEY);
-      showPairing("Token inválido. Pareie de novo com um código novo.");
+  ws.onmessage = (event) => {
+    if (socket !== ws) return;
+    let message;
+    try {
+      message = JSON.parse(event.data);
+    } catch (err) {
       return;
     }
-    setConnection("off", "Reconectando…");
-    const delay = RECONNECT_DELAYS[Math.min(reconnectAttempt, RECONNECT_DELAYS.length - 1)];
-    reconnectAttempt += 1;
+    if (message.type === "stats" && message.data) {
+      reconnectAttempt = 0;
+      setConnection("on", "Conectado");
+      renderStats(message.data);
+      /* Reconectou (ou conectou) e algo da carga inicial não tinha
+         carregado: refaz só o que falta (info/history/clipboard). */
+      if (!infoLoaded || !historyLoaded || (clipboardEnabled && !clipboardLoaded)) {
+        loadDashboardData();
+      }
+    }
+  };
+  ws.onclose = (event) => {
+    if (socket !== ws) return;
+    socket = null;
+    if (event.code === 4401) {
+      if (socketToken && api.token() === socketToken) {
+        localStorage.removeItem(TOKEN_KEY);
+        showPairing("Token inválido. Pareie de novo com um código novo.");
+      }
+      return;
+    }
+    let delay;
+    if (event.code === 4429 || event.code === 1013) {
+      /* Rate limit / conexões demais: espera longa e mantém o backoff no
+         teto, para as próximas tentativas não voltarem ao ritmo rápido. */
+      delay = LONG_RECONNECT_DELAY;
+      reconnectAttempt = RECONNECT_DELAYS.length - 1;
+      setConnection("off", event.code === 4429
+        ? "Muitas tentativas. Reconectando em 1 min…"
+        : "Muitas conexões abertas. Reconectando em 1 min…");
+    } else {
+      setConnection("off", "Reconectando…");
+      delay = RECONNECT_DELAYS[Math.min(reconnectAttempt, RECONNECT_DELAYS.length - 1)];
+      reconnectAttempt += 1;
+    }
     const jitter = delay * (0.8 + Math.random() * 0.4);
+    clearReconnectTimer();
     reconnectTimer = setTimeout(connectSocket, jitter);
   };
-  socket.onerror = () => {
-    if (socket) socket.close();
+  ws.onerror = () => {
+    if (socket === ws) ws.close();
   };
+}
+
+/* Carrega (ou recarrega) o que ainda não carregou: info, history e
+   clipboard, cada um independente — a falha de um não impede os outros,
+   e o que faltar é refeito na reconexão do WebSocket. */
+async function loadDashboardData() {
+  if (dashboardDataLoading || !api.token()) return;
+  dashboardDataLoading = true;
+  try {
+    if (!infoLoaded) {
+      try {
+        const info = await api.json("/api/v1/info");
+        el("machine-name").textContent = info.machine_name;
+        clipboardEnabled = info.features && info.features.clipboard === "on";
+        el("clipboard-card").hidden = !clipboardEnabled;
+        infoLoaded = true;
+      } catch (err) {
+        if (!api.token()) return; /* 401 já voltou para o pareamento */
+      }
+    }
+    if (!historyLoaded) {
+      try {
+        const history = await api.json("/api/v1/history?seconds=300&max_points=120");
+        historyPoints.length = 0;
+        history.points.forEach((point) => historyPoints.push({ cpu: point.cpu, mem: point.mem }));
+        historyLoaded = true;
+        drawChart();
+      } catch (err) {
+        if (!api.token()) return;
+      }
+    }
+    if (infoLoaded && clipboardEnabled && !clipboardLoaded) {
+      await loadClipboard();
+    }
+  } finally {
+    dashboardDataLoading = false;
+  }
 }
 
 async function startDashboard() {
   showDashboard();
-  try {
-    const info = await api.json("/api/v1/info");
-    el("machine-name").textContent = info.machine_name;
-    clipboardEnabled = info.features && info.features.clipboard === "on";
-    el("clipboard-card").hidden = !clipboardEnabled;
-    const history = await api.json("/api/v1/history?seconds=300&max_points=120");
-    historyPoints.length = 0;
-    history.points.forEach((point) => historyPoints.push({ cpu: point.cpu, mem: point.mem }));
-    drawChart();
-    if (clipboardEnabled) loadClipboard();
-  } catch (err) {
-    if (!api.token()) return; /* 401 já voltou para o pareamento */
-  }
+  await loadDashboardData();
+  if (!api.token()) return; /* 401 na carga já voltou para o pareamento */
   connectSocket();
 }
 
 /* ---------- pareamento ---------- */
 el("pair-button").addEventListener("click", async () => {
+  const button = el("pair-button");
+  if (button.disabled) return;
   const code = el("pair-code").value.trim();
   const name = el("pair-name").value.trim() || "Navegador";
   el("pair-error").textContent = "";
+  /* Trava durante o POST: clique duplo gastaria o código de uso único na
+     primeira tentativa e mostraria erro na segunda. */
+  button.disabled = true;
   try {
     const response = await fetch("/api/v1/pair", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ code: code, device_name: name }),
     });
-    const data = await response.json();
-    if (!response.ok) {
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (err) {
+      data = null;
+    }
+    if (!response.ok || !data || !data.token) {
       el("pair-error").textContent =
-        (data.error && data.error.message) || "Não foi possível parear.";
+        (data && data.error && data.error.message) || "Não foi possível parear.";
       return;
     }
     localStorage.setItem(TOKEN_KEY, data.token);
     el("machine-name").textContent = data.machine_name;
+    resetDashboardData(); /* token novo: info/history/clipboard do zero */
     startDashboard();
   } catch (err) {
     el("pair-error").textContent = "Não foi possível falar com o Mac. Confira a rede.";
+  } finally {
+    button.disabled = false;
   }
 });
 el("clip-refresh").addEventListener("click", loadClipboard);
 el("clip-clear").addEventListener("click", async () => {
-  await api.request("/api/v1/clipboard", { method: "DELETE" });
-  loadClipboard();
+  const button = el("clip-clear");
+  button.disabled = true;
+  try {
+    const response = await api.request("/api/v1/clipboard", { method: "DELETE" });
+    if (!response.ok) throw new Error("http " + response.status);
+    loadClipboard();
+  } catch (err) {
+    if (api.token()) showClipError("Não foi possível apagar o histórico.");
+  } finally {
+    button.disabled = false;
+  }
 });
 
 if (api.token()) {

@@ -16,6 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -55,6 +56,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -73,6 +76,7 @@ import br.dev.painelmac.data.remote.ApiResult
 import br.dev.painelmac.data.remote.MacEndpoint
 import br.dev.painelmac.diagnostics.DiagLog
 import br.dev.painelmac.domain.AlertConfig
+import br.dev.painelmac.domain.Dedupe
 import br.dev.painelmac.domain.ByteUnit
 import br.dev.painelmac.domain.DisplayModeChoice
 import br.dev.painelmac.domain.PhoneClipboardItem
@@ -82,7 +86,10 @@ import br.dev.painelmac.service.MonitorService
 import br.dev.painelmac.ui.components.SectionTitle
 import br.dev.painelmac.ui.components.SwitchRow
 import br.dev.painelmac.ui.theme.PainelMacTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 private fun rememberContainer() =
@@ -181,12 +188,25 @@ fun SettingsScreen(
                 checked = settings.monitorService,
                 onCheckedChange = { value ->
                     scope.launch {
-                        container.settingsStore.setMonitorService(value)
+                        val persisted = container.settingsStore
+                            .setMonitorService(value)
+                        if (!persisted) return@launch
                         if (value) {
-                            MonitorService.start(context)
+                            if (!MonitorService.start(context)) {
+                                // FGS recusado: não deixa config ligada
+                                // fingindo que está monitorando.
+                                container.settingsStore
+                                    .setMonitorService(false)
+                                Toast.makeText(
+                                    context,
+                                    R.string.monitor_start_failed,
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }
                         } else {
+                            // O serviço solta o lease dele no onDestroy;
+                            // o lease da tela aberta não é derrubado.
                             MonitorService.stop(context)
-                            container.repository.pause()
                         }
                     }
                 },
@@ -272,11 +292,15 @@ private fun RadioRow(label: String, selected: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .selectable(
+                selected = selected,
+                role = androidx.compose.ui.semantics.Role.RadioButton,
+                onClick = onClick,
+            )
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected = selected, onClick = onClick)
+        RadioButton(selected = selected, onClick = null)
         Text(text = label, style = MaterialTheme.typography.bodyLarge)
     }
 }
@@ -320,8 +344,8 @@ fun AlertsScreen(settings: AppSettings, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val alerts = settings.alerts
 
-    fun save(updated: AlertConfig) {
-        scope.launch { container.settingsStore.setAlerts(updated) }
+    fun save(transform: (AlertConfig) -> AlertConfig) {
+        scope.launch { container.settingsStore.updateAlerts(transform) }
     }
 
     Scaffold(
@@ -347,43 +371,43 @@ fun AlertsScreen(settings: AppSettings, onBack: () -> Unit) {
                 title = stringResource(R.string.alerts_enabled),
                 subtitle = null,
                 checked = alerts.enabled,
-                onCheckedChange = { save(alerts.copy(enabled = it)) },
+                onCheckedChange = { value -> save { it.copy(enabled = value) } },
             )
             ThresholdSlider(
                 label = stringResource(R.string.alert_cpu),
                 value = alerts.cpuThreshold.toInt(),
                 range = 50..100,
                 enabled = alerts.enabled,
-            ) { save(alerts.copy(cpuThreshold = it.toDouble())) }
+            ) { value -> save { it.copy(cpuThreshold = value.toDouble()) } }
             ThresholdSlider(
                 label = stringResource(R.string.alert_memory),
                 value = alerts.memoryThreshold.toInt(),
                 range = 50..100,
                 enabled = alerts.enabled,
-            ) { save(alerts.copy(memoryThreshold = it.toDouble())) }
+            ) { value -> save { it.copy(memoryThreshold = value.toDouble()) } }
             ThresholdSlider(
                 label = stringResource(R.string.alert_swap),
                 value = alerts.swapThreshold.toInt(),
                 range = 10..100,
                 enabled = alerts.enabled,
-            ) { save(alerts.copy(swapThreshold = it.toDouble())) }
+            ) { value -> save { it.copy(swapThreshold = value.toDouble()) } }
             ThresholdSlider(
                 label = stringResource(R.string.alert_disk),
                 value = alerts.diskThreshold.toInt(),
                 range = 50..99,
                 enabled = alerts.enabled,
-            ) { save(alerts.copy(diskThreshold = it.toDouble())) }
+            ) { value -> save { it.copy(diskThreshold = value.toDouble()) } }
             ThresholdSlider(
                 label = stringResource(R.string.alert_battery),
                 value = alerts.batteryThreshold.toInt(),
                 range = 5..50,
                 enabled = alerts.enabled,
-            ) { save(alerts.copy(batteryThreshold = it.toDouble())) }
+            ) { value -> save { it.copy(batteryThreshold = value.toDouble()) } }
             SwitchRow(
                 title = stringResource(R.string.alert_offline),
                 subtitle = stringResource(R.string.alert_offline_hint),
                 checked = alerts.offlineEnabled,
-                onCheckedChange = { save(alerts.copy(offlineEnabled = it)) },
+                onCheckedChange = { value -> save { it.copy(offlineEnabled = value) } },
                 enabled = alerts.enabled,
             )
             SectionTitle(stringResource(R.string.alert_quiet_hours))
@@ -393,9 +417,9 @@ fun AlertsScreen(settings: AppSettings, onBack: () -> Unit) {
                 checked = settings.quietHours.enabled,
                 onCheckedChange = { value ->
                     scope.launch {
-                        container.settingsStore.setQuietHours(
-                            settings.quietHours.copy(enabled = value),
-                        )
+                        container.settingsStore.updateQuietHours {
+                            it.copy(enabled = value)
+                        }
                     }
                 },
             )
@@ -407,9 +431,9 @@ fun AlertsScreen(settings: AppSettings, onBack: () -> Unit) {
                     hour = settings.quietHours.startHour,
                 ) { hour ->
                     scope.launch {
-                        container.settingsStore.setQuietHours(
-                            settings.quietHours.copy(startHour = hour),
-                        )
+                        container.settingsStore.updateQuietHours {
+                            it.copy(startHour = hour)
+                        }
                     }
                 }
                 HourStepper(
@@ -419,9 +443,9 @@ fun AlertsScreen(settings: AppSettings, onBack: () -> Unit) {
                     hour = settings.quietHours.endHour,
                 ) { hour ->
                     scope.launch {
-                        container.settingsStore.setQuietHours(
-                            settings.quietHours.copy(endHour = hour),
-                        )
+                        container.settingsStore.updateQuietHours {
+                            it.copy(endHour = hour)
+                        }
                     }
                 }
             }
@@ -439,7 +463,11 @@ private fun ThresholdSlider(
     enabled: Boolean,
     onChange: (Int) -> Unit,
 ) {
-    var sliderValue by remember(value) { mutableStateOf(value.toFloat()) }
+    // Valor fora da faixa (config corrompida) nunca chega ao Slider.
+    val safeValue = value.coerceIn(range.first, range.last)
+    var sliderValue by remember(safeValue) {
+        mutableStateOf(safeValue.toFloat())
+    }
     Column(modifier = Modifier.padding(vertical = 6.dp)) {
         Row(modifier = Modifier.fillMaxWidth()) {
             Text(
@@ -480,11 +508,23 @@ private fun HourStepper(label: String, hour: Int, onChange: (Int) -> Unit) {
             modifier = Modifier.weight(1f),
         )
         OutlinedButton(onClick = { onChange((hour + 23) % 24) }) {
-            Text("-")
+            val decreaseDescription = stringResource(R.string.hour_decrease)
+            Text(
+                text = "-",
+                modifier = Modifier.semantics {
+                    contentDescription = decreaseDescription
+                },
+            )
         }
         Spacer(modifier = Modifier.padding(horizontal = 4.dp))
         OutlinedButton(onClick = { onChange((hour + 1) % 24) }) {
-            Text("+")
+            val increaseDescription = stringResource(R.string.hour_increase)
+            Text(
+                text = "+",
+                modifier = Modifier.semantics {
+                    contentDescription = increaseDescription
+                },
+            )
         }
     }
 }
@@ -504,8 +544,11 @@ fun PanelSettingsScreen(
     val scope = rememberCoroutineScope()
     val panel = settings.panel
 
-    fun save(updated: br.dev.painelmac.data.local.PanelSettings) {
-        scope.launch { container.settingsStore.setPanel(updated) }
+    fun save(
+        transform: (br.dev.painelmac.data.local.PanelSettings) ->
+            br.dev.painelmac.data.local.PanelSettings,
+    ) {
+        scope.launch { container.settingsStore.updatePanel(transform) }
     }
 
     Scaffold(
@@ -531,7 +574,7 @@ fun PanelSettingsScreen(
                 title = stringResource(R.string.panel_enabled),
                 subtitle = stringResource(R.string.panel_enabled_hint),
                 checked = panel.enabled,
-                onCheckedChange = { save(panel.copy(enabled = it)) },
+                onCheckedChange = { value -> save { it.copy(enabled = value) } },
             )
             SectionTitle(stringResource(R.string.panel_display_mode))
             DisplayModeChoice.values().forEach { choice ->
@@ -546,7 +589,7 @@ fun PanelSettingsScreen(
                         },
                     ),
                     selected = panel.displayMode == choice,
-                    onClick = { save(panel.copy(displayMode = choice)) },
+                    onClick = { save { it.copy(displayMode = choice) } },
                 )
             }
             SectionTitle(stringResource(R.string.panel_profile))
@@ -566,7 +609,7 @@ fun PanelSettingsScreen(
                         },
                     ),
                     selected = panel.profile == choice,
-                    onClick = { save(panel.copy(profile = choice)) },
+                    onClick = { save { it.copy(profile = choice) } },
                 )
             }
             var screenOn by remember(panel.screenOnSeconds) {
@@ -583,7 +626,7 @@ fun PanelSettingsScreen(
                 value = screenOn,
                 onValueChange = { screenOn = it },
                 onValueChangeFinished = {
-                    save(panel.copy(screenOnSeconds = screenOn.toInt()))
+                    save { it.copy(screenOnSeconds = screenOn.toInt()) }
                 },
                 valueRange = 15f..300f,
                 steps = 18,
@@ -594,19 +637,19 @@ fun PanelSettingsScreen(
                     R.string.panel_show_when_locked_hint,
                 ),
                 checked = panel.showWhenLocked,
-                onCheckedChange = { save(panel.copy(showWhenLocked = it)) },
+                onCheckedChange = { value -> save { it.copy(showWhenLocked = value) } },
             )
             SwitchRow(
                 title = stringResource(R.string.panel_lock_task),
                 subtitle = stringResource(R.string.panel_lock_task_hint),
                 checked = panel.lockTask,
-                onCheckedChange = { save(panel.copy(lockTask = it)) },
+                onCheckedChange = { value -> save { it.copy(lockTask = value) } },
             )
             SwitchRow(
                 title = stringResource(R.string.panel_night),
                 subtitle = stringResource(R.string.panel_night_hint),
                 checked = panel.nightEnabled,
-                onCheckedChange = { save(panel.copy(nightEnabled = it)) },
+                onCheckedChange = { value -> save { it.copy(nightEnabled = value) } },
             )
             if (panel.nightEnabled) {
                 HourStepper(
@@ -614,13 +657,13 @@ fun PanelSettingsScreen(
                         R.string.panel_night_start, panel.nightStartHour,
                     ),
                     hour = panel.nightStartHour,
-                ) { save(panel.copy(nightStartHour = it)) }
+                ) { hour -> save { it.copy(nightStartHour = hour) } }
                 HourStepper(
                     label = stringResource(
                         R.string.panel_night_end, panel.nightEndHour,
                     ),
                     hour = panel.nightEndHour,
-                ) { save(panel.copy(nightEndHour = it)) }
+                ) { hour -> save { it.copy(nightEndHour = hour) } }
             }
             Spacer(modifier = Modifier.height(16.dp))
             val defaultMac = settings.defaultMac
@@ -655,29 +698,53 @@ fun PairedDevicesScreen(
     onForgotMac: () -> Unit,
 ) {
     val container = rememberContainer()
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var selectedMacId by rememberSaveable {
         mutableStateOf(initialMacId ?: settings.defaultMac?.id)
     }
     val mac = settings.macById(selectedMacId) ?: settings.defaultMac
-    var devices by remember { mutableStateOf<List<PairedDeviceDto>>(emptyList()) }
-    var error by rememberSaveable { mutableStateOf(false) }
-    var loading by rememberSaveable { mutableStateOf(false) }
+    // Lista associada ao Mac dono: trocar de Mac limpa na hora e resultado
+    // atrasado de outro Mac nunca é exibido/revogado aqui.
+    var devicesMacId by remember { mutableStateOf<String?>(null) }
+    var devicesRaw by remember {
+        mutableStateOf<List<PairedDeviceDto>>(emptyList())
+    }
+    val devices = if (devicesMacId == mac?.id) devicesRaw else emptyList()
+    var error by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
     var revokeTarget by remember { mutableStateOf<PairedDeviceDto?>(null) }
-    var forgetConfirm by rememberSaveable { mutableStateOf(false) }
+    var revokeTargetMacId by remember { mutableStateOf<String?>(null) }
+    var forgetConfirm by remember { mutableStateOf(false) }
+    var actionError by remember { mutableStateOf<String?>(null) }
+    var forgetLocalOnlyConfirm by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableStateOf(0) }
 
+    LaunchedEffect(mac?.id) {
+        // Troca de Mac: nada do anterior fica na tela.
+        devicesRaw = emptyList()
+        devicesMacId = mac?.id
+        error = false
+        revokeTarget = null
+        revokeTargetMacId = null
+        forgetConfirm = false
+        forgetLocalOnlyConfirm = false
+        actionError = null
+    }
     LaunchedEffect(mac?.id, refreshTick) {
-        if (mac == null) return@LaunchedEffect
+        val targetMac = mac ?: return@LaunchedEffect
         loading = true
-        when (val result = container.apiClient.devices(mac)) {
+        when (val result = container.apiClient.devices(targetMac)) {
             is ApiResult.Success -> {
-                devices = result.data
-                error = false
+                if (devicesMacId == targetMac.id) {
+                    // deviceId duplicado/vazio derrubaria a LazyColumn.
+                    devicesRaw = Dedupe.by(result.data) { it.deviceId }
+                    error = false
+                }
             }
-            else -> error = true
+            else -> if (devicesMacId == targetMac.id) error = true
         }
-        loading = false
+        if (devicesMacId == targetMac.id) loading = false
     }
 
     Scaffold(
@@ -727,6 +794,12 @@ fun PairedDevicesScreen(
             if (error) {
                 Text(
                     text = stringResource(R.string.paired_error),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            actionError?.let { message ->
+                Text(
+                    text = message,
                     color = MaterialTheme.colorScheme.error,
                 )
             }
@@ -781,7 +854,10 @@ fun PairedDevicesScreen(
                                 }
                             }
                             OutlinedButton(
-                                onClick = { revokeTarget = device },
+                                onClick = {
+                                    revokeTarget = device
+                                    revokeTargetMacId = mac.id
+                                },
                             ) {
                                 Text(stringResource(R.string.paired_revoke))
                             }
@@ -810,17 +886,45 @@ fun PairedDevicesScreen(
             confirmButton = {
                 Button(
                     onClick = {
+                        val targetMacId = revokeTargetMacId
                         revokeTarget = null
-                        if (mac != null) {
-                            scope.launch {
-                                container.apiClient.revokeDevice(
-                                    mac, device.deviceId,
-                                )
-                                if (device.isCurrent) {
-                                    container.settingsStore.removeMac(mac.id)
-                                    onForgotMac()
-                                } else {
-                                    refreshTick++
+                        revokeTargetMacId = null
+                        // Revoga no Mac dono capturado, em escopo de
+                        // aplicação: sair da tela não cancela no meio.
+                        if (targetMacId != null) {
+                            container.appScope.launch {
+                                val targetMac = container.settingsStore
+                                    .settings.first().macById(targetMacId)
+                                if (targetMac == null) return@launch
+                                when (container.apiClient.revokeDevice(
+                                    targetMac, device.deviceId,
+                                )) {
+                                    is ApiResult.Success -> {
+                                        if (device.isCurrent) {
+                                            container.repository
+                                                .onMacRemoved(targetMac.id)
+                                            container.settingsStore
+                                                .removeMac(targetMac.id)
+                                            withContext(Dispatchers.Main) {
+                                                onForgotMac()
+                                            }
+                                        } else {
+                                            withContext(Dispatchers.Main) {
+                                                actionError = null
+                                                if (devicesMacId ==
+                                                    targetMac.id
+                                                ) {
+                                                    refreshTick++
+                                                }
+                                            }
+                                        }
+                                    }
+                                    else -> withContext(Dispatchers.Main) {
+                                        actionError = context.getString(
+                                            R.string.paired_revoke_error,
+                                            device.name,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -836,30 +940,105 @@ fun PairedDevicesScreen(
     }
 
     if (forgetConfirm && mac != null) {
+        val targetMac = mac
         AlertDialog(
             onDismissRequest = { forgetConfirm = false },
             title = {
-                Text(stringResource(R.string.paired_forget_title, mac.name))
+                Text(stringResource(R.string.paired_forget_title, targetMac.name))
             },
-            text = { Text(stringResource(R.string.paired_forget_message)) },
+            text = {
+                Text(
+                    stringResource(
+                        if (targetMac.deviceId == null) {
+                            // Sem deviceId não há como revogar no Mac:
+                            // avisa claro que é só local e o acesso continua.
+                            R.string.paired_forget_local_only_message
+                        } else {
+                            R.string.paired_forget_message
+                        },
+                    ),
+                )
+            },
             confirmButton = {
                 Button(
                     onClick = {
                         forgetConfirm = false
-                        scope.launch {
-                            // Revoga o próprio dispositivo; se o Mac estiver
-                            // fora do ar, apaga os dados locais mesmo assim.
-                            mac.deviceId?.let { deviceId ->
-                                container.apiClient.revokeDevice(mac, deviceId)
+                        container.appScope.launch {
+                            val deviceId = targetMac.deviceId
+                            val revoked = if (deviceId == null) {
+                                // Confirmado ciente: só local.
+                                true
+                            } else {
+                                when (container.apiClient.revokeDevice(
+                                    targetMac, deviceId,
+                                )) {
+                                    // Unauthorized: token já não vale, seguro
+                                    // apagar o local.
+                                    is ApiResult.Success,
+                                    ApiResult.Unauthorized -> true
+                                    else -> false
+                                }
                             }
-                            container.settingsStore.removeMac(mac.id)
-                            onForgotMac()
+                            if (revoked) {
+                                container.repository.onMacRemoved(targetMac.id)
+                                container.settingsStore.removeMac(targetMac.id)
+                                withContext(Dispatchers.Main) {
+                                    actionError = null
+                                    onForgotMac()
+                                }
+                            } else {
+                                // Não apaga em silêncio: este aparelho segue
+                                // autorizado no Mac até revogar de verdade.
+                                withContext(Dispatchers.Main) {
+                                    forgetLocalOnlyConfirm = true
+                                }
+                            }
                         }
                     },
-                ) { Text(stringResource(R.string.paired_forget_mac)) }
+                ) {
+                    Text(
+                        stringResource(
+                            if (targetMac.deviceId == null) {
+                                R.string.paired_forget_local_only
+                            } else {
+                                R.string.paired_forget_mac
+                            },
+                        ),
+                    )
+                }
             },
             dismissButton = {
                 TextButton(onClick = { forgetConfirm = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (forgetLocalOnlyConfirm && mac != null) {
+        val targetMac = mac
+        AlertDialog(
+            onDismissRequest = { forgetLocalOnlyConfirm = false },
+            title = {
+                Text(stringResource(R.string.paired_forget_failed_title))
+            },
+            text = {
+                Text(stringResource(R.string.paired_forget_failed_message))
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        forgetLocalOnlyConfirm = false
+                        container.appScope.launch {
+                            container.repository.onMacRemoved(targetMac.id)
+                            container.settingsStore.removeMac(targetMac.id)
+                            withContext(Dispatchers.Main) { onForgotMac() }
+                        }
+                    },
+                ) { Text(stringResource(R.string.paired_forget_local_only)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { forgetLocalOnlyConfirm = false }) {
                     Text(stringResource(R.string.cancel))
                 }
             },
@@ -879,26 +1058,45 @@ fun DiagnosticsScreen(settings: AppSettings, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val state by container.repository.state.collectAsState()
     val logLines by DiagLog.state.collectAsState()
-    var latencyMs by rememberSaveable { mutableStateOf<Long?>(null) }
-    var measuring by rememberSaveable { mutableStateOf(false) }
+    // Nada de rememberSaveable: measuring salvo restaurava "preso" após
+    // rotação/processo sem job nenhum rodando.
+    var latencyMs by remember { mutableStateOf<Long?>(null) }
+    var measuring by remember { mutableStateOf(false) }
+    var measuringMacId by remember { mutableStateOf<String?>(null) }
     val mac = settings.defaultMac
 
     fun measure() {
-        if (mac == null || measuring) return
+        val targetMac = mac ?: return
+        if (measuring && measuringMacId == targetMac.id) return
         measuring = true
+        measuringMacId = targetMac.id
         scope.launch {
-            val started = System.currentTimeMillis()
-            val result = container.apiClient.health(MacEndpoint.from(mac))
-            latencyMs = if (result is ApiResult.Success) {
-                System.currentTimeMillis() - started
-            } else {
-                null
+            try {
+                val started = System.currentTimeMillis()
+                val result = container.apiClient.health(
+                    MacEndpoint.from(targetMac),
+                )
+                // Resultado de outro Mac (trocou no meio) é descartado.
+                if (measuringMacId == targetMac.id) {
+                    latencyMs = if (result is ApiResult.Success) {
+                        System.currentTimeMillis() - started
+                    } else {
+                        null
+                    }
+                }
+                container.repository.refreshInfo(targetMac)
+            } finally {
+                if (measuringMacId == targetMac.id) {
+                    measuring = false
+                    measuringMacId = null
+                }
             }
-            container.repository.refreshInfo(mac)
-            measuring = false
         }
     }
-    LaunchedEffect(mac?.id) { measure() }
+    LaunchedEffect(mac?.id) {
+        latencyMs = null
+        measure()
+    }
 
     val batteryIntent = remember {
         context.registerReceiver(
@@ -994,7 +1192,8 @@ fun DiagnosticsScreen(settings: AppSettings, onBack: () -> Unit) {
                     color = MaterialTheme.colorScheme.error,
                 )
             } else {
-                val info = state.info
+                // Info só se é deste Mac: estado do stream pode ser de outro.
+                val info = state.info?.takeIf { state.mac?.id == mac.id }
                 if (info != null) {
                     Text(
                         stringResource(
@@ -1035,7 +1234,14 @@ fun DiagnosticsScreen(settings: AppSettings, onBack: () -> Unit) {
                 }
             }
             Text(
-                stringResource(R.string.diag_connection_state, connectionLabel),
+                stringResource(
+                    R.string.diag_connection_state,
+                    if (mac != null && state.mac?.id == mac.id) {
+                        connectionLabel
+                    } else {
+                        stringResource(R.string.unknown)
+                    },
+                ),
             )
             Text(stringResource(R.string.diag_power_profile, profileLabel))
 
@@ -1140,14 +1346,39 @@ class ClipboardSetupActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val container = (application as PainelMacApp).container
+        lifecycle.addObserver(
+            androidx.lifecycle.LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_START ->
+                        container.repository.activityStarted()
+                    Lifecycle.Event.ON_STOP ->
+                        container.repository.activityStopped()
+                    else -> Unit
+                }
+            },
+        )
         setContent {
+            // Sem AppSettings() inicial: nada de settings velho/padrão
+            // piscando como se fosse o gravado.
             val settings by container.settingsStore.settings
-                .collectAsState(initial = AppSettings())
-            PainelMacTheme(themeMode = settings.theme) {
-                ClipboardSetupScreen(
-                    settings = settings,
-                    onBack = { finish() },
-                )
+                .collectAsState(initial = null)
+            PainelMacTheme(
+                themeMode = settings?.theme ?: ThemeMode.SYSTEM,
+            ) {
+                val current = settings
+                if (current == null) {
+                    androidx.compose.foundation.layout.Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        androidx.compose.material3.CircularProgressIndicator()
+                    }
+                } else {
+                    ClipboardSetupScreen(
+                        settings = current,
+                        onBack = { finish() },
+                    )
+                }
             }
         }
     }
@@ -1164,10 +1395,13 @@ fun ClipboardSetupScreen(settings: AppSettings, onBack: () -> Unit) {
     var keyboardEnabled by remember { mutableStateOf(false) }
     var keyboardCurrent by remember { mutableStateOf(false) }
     var showManualHint by rememberSaveable { mutableStateOf(false) }
-    var clipboardFeature by rememberSaveable { mutableStateOf<String?>(null) }
-    var testText by rememberSaveable { mutableStateOf("") }
+    var clipboardFeature by remember { mutableStateOf<String?>(null) }
+    var clipboardFeatureMacId by remember { mutableStateOf<String?>(null) }
+    // Texto de teste não vai para SavedState.
+    var testText by remember { mutableStateOf("") }
     var pinned by remember { mutableStateOf<List<PhoneClipboardItem>>(emptyList()) }
-    var clearPhoneConfirm by rememberSaveable { mutableStateOf(false) }
+    var historyUnreadable by remember { mutableStateOf(false) }
+    var clearPhoneConfirm by remember { mutableStateOf(false) }
 
     fun refreshStates() {
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE)
@@ -1180,9 +1414,12 @@ fun ClipboardSetupScreen(settings: AppSettings, onBack: () -> Unit) {
         ).orEmpty()
         keyboardCurrent = defaultIme.startsWith(context.packageName)
         scope.launch {
+            container.phoneHistoryStore.retryLoad()
             pinned = container.phoneHistoryStore.pinnedItems()
-            val mac = settings.defaultMac
-            clipboardFeature = if (mac == null) {
+            historyUnreadable = container.phoneHistoryStore.unreadable.value
+            // Settings fresco da fonte, não a cópia capturada na composição.
+            val mac = container.settingsStore.settings.first().defaultMac
+            val feature = if (mac == null) {
                 null
             } else {
                 when (val info = container.apiClient.info(mac)) {
@@ -1190,6 +1427,8 @@ fun ClipboardSetupScreen(settings: AppSettings, onBack: () -> Unit) {
                     else -> null
                 }
             }
+            clipboardFeatureMacId = mac?.id
+            clipboardFeature = feature
         }
     }
 
@@ -1268,7 +1507,8 @@ fun ClipboardSetupScreen(settings: AppSettings, onBack: () -> Unit) {
             StepCard(
                 title = stringResource(R.string.clipboard_step3_title),
                 hint = stringResource(R.string.clipboard_step3_hint),
-                done = clipboardFeature == "on",
+                done = clipboardFeature == "on" &&
+                    clipboardFeatureMacId == settings.defaultMac?.id,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1307,7 +1547,12 @@ fun ClipboardSetupScreen(settings: AppSettings, onBack: () -> Unit) {
                 Text(
                     text = stringResource(
                         R.string.clipboard_state_label,
-                        clipboardFeature?.let { featureLabel(context, it) }
+                        clipboardFeature
+                            ?.takeIf {
+                                clipboardFeatureMacId ==
+                                    settings.defaultMac?.id
+                            }
+                            ?.let { featureLabel(context, it) }
                             ?: stringResource(R.string.unknown),
                     ),
                     style = MaterialTheme.typography.bodyMedium,
@@ -1335,9 +1580,9 @@ fun ClipboardSetupScreen(settings: AppSettings, onBack: () -> Unit) {
                 checked = settings.clipboard.panelEnabled,
                 onCheckedChange = { value ->
                     scope.launch {
-                        container.settingsStore.setClipboard(
-                            settings.clipboard.copy(panelEnabled = value),
-                        )
+                        container.settingsStore.updateClipboard {
+                            it.copy(panelEnabled = value)
+                        }
                     }
                 },
             )
@@ -1349,9 +1594,9 @@ fun ClipboardSetupScreen(settings: AppSettings, onBack: () -> Unit) {
                 checked = settings.clipboard.capturePhone,
                 onCheckedChange = { value ->
                     scope.launch {
-                        container.settingsStore.setClipboard(
-                            settings.clipboard.copy(capturePhone = value),
-                        )
+                        container.settingsStore.updateClipboard {
+                            it.copy(capturePhone = value)
+                        }
                     }
                 },
             )
@@ -1369,18 +1614,31 @@ fun ClipboardSetupScreen(settings: AppSettings, onBack: () -> Unit) {
                 onValueChange = { heightDp = it },
                 onValueChangeFinished = {
                     scope.launch {
-                        container.settingsStore.setClipboard(
-                            settings.clipboard.copy(
-                                panelHeightDp = heightDp.toInt(),
-                            ),
-                        )
+                        container.settingsStore.updateClipboard {
+                            it.copy(panelHeightDp = heightDp.toInt())
+                        }
                     }
                 },
                 valueRange = 280f..420f,
                 steps = 13,
             )
+            if (historyUnreadable) {
+                Text(
+                    text = stringResource(R.string.ime_history_unreadable),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
             OutlinedButton(onClick = { clearPhoneConfirm = true }) {
-                Text(stringResource(R.string.clipboard_clear_phone))
+                Text(
+                    stringResource(
+                        if (historyUnreadable) {
+                            R.string.clipboard_clear_unreadable
+                        } else {
+                            R.string.clipboard_clear_phone
+                        },
+                    ),
+                )
             }
 
             SectionTitle(
@@ -1427,14 +1685,31 @@ fun ClipboardSetupScreen(settings: AppSettings, onBack: () -> Unit) {
                 Text(stringResource(R.string.clipboard_clear_phone_title))
             },
             text = {
-                Text(stringResource(R.string.clipboard_clear_phone_message))
+                Text(
+                    stringResource(
+                        if (historyUnreadable) {
+                            R.string.ime_clear_unreadable_message
+                        } else {
+                            R.string.clipboard_clear_phone_message
+                        },
+                    ),
+                )
             },
             confirmButton = {
                 Button(
                     onClick = {
                         clearPhoneConfirm = false
                         scope.launch {
-                            container.phoneHistoryStore.clearPhone()
+                            if (historyUnreadable) {
+                                container.phoneHistoryStore
+                                    .clearUnreadableHistory()
+                            } else {
+                                container.phoneHistoryStore.clearPhone()
+                            }
+                            pinned = container.phoneHistoryStore
+                                .pinnedItems()
+                            historyUnreadable = container.phoneHistoryStore
+                                .unreadable.value
                         }
                     },
                 ) { Text(stringResource(R.string.delete)) }

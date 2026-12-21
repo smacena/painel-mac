@@ -23,12 +23,14 @@ class PairingParserTest {
 
     @Test
     fun `url valida com tls e fingerprint`() {
+        // Fingerprint precisa ser o SHA-256 completo (64 hex).
+        val fingerprint = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         val request = PairingParser.parse(
             "painelmac://pair?host=mac.local&port=8765&code=ABCD2345" +
-                "&tls=1&fp=AA%3ABB",
+                "&tls=1&fp=$fingerprint",
         )
         assertEquals(true, request?.tls)
-        assertEquals("AA:BB", request?.tlsFingerprint)
+        assertEquals(fingerprint, request?.tlsFingerprint)
     }
 
     @Test

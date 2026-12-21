@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!-- Referência do serviço launchd. O install.sh gera o plist final com
+     plistlib (sem sed), já com os caminhos reais; este arquivo só documenta
+     a estrutura. __PYTHON__, __AGENT_DIR__ e __LOG_DIR__ são os lugares
+     onde os caminhos absolutos entram. -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -17,6 +21,16 @@
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PAINELMAC_NO_CONSOLE_LOG</key>
+        <string>1</string>
+        <!-- PAINELMAC_HOME e PAINELMAC_PORT entram aqui também, quando
+             definidos na hora do install.sh, para o serviço usar a
+             mesma pasta/porta conferidas na instalação. -->
+    </dict>
     <key>StandardOutPath</key>
     <string>__LOG_DIR__/agent.out.log</string>
     <key>StandardErrorPath</key>

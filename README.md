@@ -16,6 +16,7 @@ cole no Android o que copiou no Mac, com um teclado de colagem próprio.
 
 | Componente | Tecnologia | Papel |
 |---|---|---|
+| App do Mac | Swift (barra de menus) + agente embutido | Instalação principal: `PainelMac.dmg`, sem terminal nem Python |
 | Agente do Mac | Python 3.13, FastAPI, psutil | Lê as métricas e serve API + painel web na rede local |
 | Painel web | HTML/CSS/JS puro | Abrir em qualquer navegador, sem instalar nada |
 | App Android | Kotlin, Jetpack Compose | Dashboard, gráficos, alertas, modo painel econômico |
@@ -25,25 +26,63 @@ A especificação completa está em [`PAINEL-MAC-SPEC.md`](PAINEL-MAC-SPEC.md).
 
 ## Requisitos
 
-- **Mac:** macOS, Python **3.13** (Homebrew: `/opt/homebrew/bin/python3.13`).
-  Não use o `/usr/bin/python3` (3.9, do Xcode) nem o 3.14 por enquanto.
+- **Mac:** macOS 13 ou superior, Apple Silicon. Pelo caminho principal
+  (app `.dmg`) **não precisa de Python** — o agente vai embutido. Só a
+  instalação alternativa via `install.sh` pede Python **3.11–3.13**
+  (recomendado 3.13 do Homebrew: `/opt/homebrew/bin/python3.13`; nunca
+  o `/usr/bin/python3`, 3.9 do Xcode, nem o 3.14 por enquanto).
 - **Android:** 8.0 (API 26) ou superior. Aparelho-alvo: Amazon Fire HD 8
   (Fire OS 7, Android 9), **sem** Google Play Services.
-- **Compilar o app:** GitHub Actions (recomendado) ou Android Studio local.
+- **Compilar os apps:** GitHub Actions (recomendado) ou local.
 
-## Instalação do agente (Mac)
+## Instalação no Mac (caminho principal: app)
+
+1. Baixe o **`PainelMac.dmg`** da release **`v1.0.0`** do repositório.
+   Essa release é o canal atual: cada push na `main` republica o APK e
+   o DMG nela (com data e commit nas notas) até sair uma versão nova.
+   Se as notas disserem "publicação em andamento ou parcial", um dos
+   arquivos ainda é do commit anterior (release mista): espere o CI
+   terminar — as notas só afirmam APK+DMG juntos quando os dois jobs
+   passam — ou baixe sabendo que DMG e APK podem estar dessincronizados.
+2. Abra o DMG e **arraste o PainelMac para Aplicativos**. Não rode de
+   dentro do DMG/Downloads: o macOS executa app baixado de caminho
+   temporário (*translocation*) e o início no login e as permissões
+   não grudam.
+3. Primeira abertura: o Gatekeeper bloqueia (sem notarização). Libere
+   em **Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo
+   Assim**. Se o firewall perguntar, **Permitir** as conexões de
+   entrada.
+4. O ícone fica na **barra de menus**: **Mostrar código de
+   pareamento…** para parear o tablet, **Abrir painel web**,
+   **Histórico da área de transferência** (opt-in), **Iniciar no
+   login** e **Reiniciar agente**.
+
+Detalhes (identidade ad-hoc, saída via `xattr`, agente externo) em
+[`macos-app/README.md`](macos-app/README.md). Configuração e
+dispositivos ficam em `~/.painel-mac/`, iguais aos da CLI — dá para
+trocar entre app e `install.sh` sem parear de novo. Se um agente do
+`install.sh` já estiver rodando, o app só acompanha; se ele parar, o
+app assume sozinho.
+
+## Instalação alternativa do agente (launchd, sem app)
 
 ```bash
 cd painel-mac/agent
 ./scripts/install.sh
 ```
 
-O script, nesta ordem: escolhe o Python 3.13 (nesta ordem:
+O script, nesta ordem: escolhe o Python 3.11–3.13, preferindo o 3.13
+(nesta ordem:
 `$PAINELMAC_PYTHON`, `/opt/homebrew/bin/python3.13`, python.org 3.13,
 `python3` do PATH — recusando sempre o `/usr/bin/python3` e o 3.14), cria o
-`venv` em `agent/.venv`, instala as dependências, instala o serviço do
-`launchd` (sobe sozinho no login), cria o atalho `~/.local/bin/painelmac` e
-roda `painelmac pair` para mostrar o código e o QR de pareamento.
+`venv` em `agent/.venv` (reaproveita um existente só se o Python dele ainda
+servir; um inválido é guardado como `.venv.bak-<data>` e recriado), instala
+as dependências, instala o serviço do `launchd` (sobe sozinho no login),
+cria o atalho `~/.local/bin/painelmac` (sem sobrescrever arquivo ou link de
+outra origem), confere que o agente responde no `/api/v1/health` local e só
+então roda `painelmac pair` para mostrar o código e o QR de pareamento.
+O log do agente fica em `~/Library/Logs/painel-mac/agent.log` (rotação de
+5 × 1 MB).
 
 > **Firewall do macOS:** na primeira execução o sistema pode perguntar se o
 > Python pode aceitar conexões de entrada. Clique em **Permitir**. A
@@ -54,30 +93,46 @@ Comandos do agente:
 ```bash
 painelmac run              # sobe o servidor (uso manual; o launchd já roda)
 painelmac run --demo       # dados fictícios, para testar sem o Mac de verdade
+painelmac run --port 8766  # outra porta (fica salva na configuração)
 painelmac pair             # código de pareamento (8 caracteres, 5 min, uso único) + QR
 painelmac devices          # lista dispositivos pareados
 painelmac devices revoke <id>   # revoga um dispositivo
-painelmac status           # estado do agente
+painelmac devices revoke --all  # revoga todos (todos pareiam de novo)
+painelmac status           # o agente responde no /health local?
 painelmac diagnose         # diagnóstico sem segredos
+painelmac tls status       # HTTPS opcional: on / off / status / regen
 ```
 
 ## Parear o tablet/celular
 
-1. No Mac: `painelmac pair` — anote o código `XXXX-XXXX` (vale 5 minutos,
-   uma única vez) ou escaneie o QR com o app.
+1. No Mac: menu do PainelMac → **Mostrar código de pareamento…** (ou
+   `painelmac pair` no terminal, que também mostra o QR) — anote o
+   código `XXXX-XXXX` (vale 5 minutos, uma única vez) ou escaneie o QR
+   com o app.
 2. No app: **Adicionar Mac** → escanear QR, escolher na rede (mDNS) ou
    digitar manualmente o endereço (`MacBook-Air-de-Sandro.local` ou o IP),
    a porta `8765` e o código.
-3. No navegador: abra `http://IP-DO-MAC:8765/` e digite o código.
+3. No navegador: abra `http://IP-DO-MAC:8765/` e digite o código
+   (`https://` se o HTTPS opcional estiver ligado).
 
 Cada aparelho recebe o **seu próprio token**; no Mac fica só o hash dele.
 Revogar um aparelho não afeta os outros. Não compartilhe fotos do terminal
 enquanto o código estiver válido.
 
+> **Atualizou de uma versão antiga?** Versões anteriores podiam gravar
+> token de WebSocket em `agent.err.log`. Revogue e repareie os
+> aparelhos (`painelmac devices revoke --all` e parear de novo) e
+> limpe os logs antigos em `~/Library/Logs/painel-mac/` — detalhes em
+> [`docs/SEGURANCA.md`](docs/SEGURANCA.md).
+
 ## Instalar o app no Fire HD 8
 
-1. Baixe o APK na aba **Actions** do repositório (artifact `painel-mac-apk`,
-   retenção de 30 dias) ou numa **Release**.
+1. Baixe o `app-debug.apk` da release **`v1.0.0`** do repositório (o
+   canal atual, republicado a cada push na `main`; é o APK debug, que
+   instala no Fire — o release assinado ainda não é publicado, ver
+   [`docs/AMBIENTE.md`](docs/AMBIENTE.md)). Na aba
+   **Actions** pode haver também o artifact `painel-mac-apk`, quando a
+   cota de artifacts permite.
 2. No tablet: **Configurações → Segurança → Apps de fontes desconhecidas**
    e permita o navegador/gerenciador de arquivos que vai abrir o APK.
 3. Abra o APK e instale. Alternativa por ADB, do Mac:
@@ -105,7 +160,10 @@ Vem **desligado**. Só liga no Mac:
 ```bash
 painelmac clipboard on          # liga o histórico de texto
 painelmac clipboard images on   # liga também imagens (capturas de tela)
-painelmac clipboard status
+painelmac clipboard images off  # desliga imagens (as guardadas são apagadas)
+painelmac clipboard status      # configuração atual (sem contagem de itens:
+                                # o histórico vive na memória do agente)
+painelmac clipboard clear       # apaga o histórico em memória agora
 painelmac clipboard off         # desliga e apaga o histórico em memória
 ```
 
@@ -155,9 +213,18 @@ agente (`painelmac tls on`), com certificado autoassinado fixado pelo QR.
 
 ## Desinstalar
 
+App: menu → **Sair do Painel Mac**, desligue **Iniciar no login** se
+tiver ligado, e arraste `/Applications/PainelMac.app` para a Lixeira.
+A configuração em `~/.painel-mac/` fica (apague à mão se quiser perder
+os pareamentos).
+
+Serviço do `install.sh`:
+
 ```bash
 cd painel-mac/agent
-./scripts/uninstall.sh   # remove o serviço; pergunta antes de apagar ~/.painel-mac
+./scripts/uninstall.sh   # remove o serviço; pergunta antes de apagar
+                         # ~/.painel-mac e os logs (sem terminal, mantém tudo;
+                         # com um agente ainda rodando, não apaga nada)
 ```
 
 ## Segurança

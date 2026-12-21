@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -70,7 +72,7 @@ fun GaugeView(
     animate: Boolean = true,
     onClick: (() -> Unit)? = null,
 ) {
-    val clamped = percent.coerceIn(0.0, 100.0).toFloat()
+    val clamped = Formatters.sanitizePercent(percent).toFloat()
     val animated by animateFloatAsState(
         targetValue = clamped,
         animationSpec = tween(durationMillis = if (animate) 200 else 0),
@@ -85,8 +87,11 @@ fun GaugeView(
         .size(size)
         .semantics { contentDescription = description }
         .then(
-            if (onClick != null) Modifier.clickable(onClick = onClick)
-            else Modifier,
+            if (onClick != null) {
+                Modifier.clickable(role = Role.Button, onClick = onClick)
+            } else {
+                Modifier
+            },
         )
     Box(modifier = boxModifier, contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.size(size)) {
@@ -116,7 +121,7 @@ fun GaugeView(
                 style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
             )
             // Marcador de pico da janela agregada.
-            val peak = peakPercent?.coerceIn(0.0, 100.0)
+            val peak = peakPercent?.let { Formatters.sanitizePercent(it) }
             if (peak != null && peak > percent + 0.5) {
                 val angleRad = Math.toRadians(135.0 + 270.0 * peak / 100.0)
                 val radius = arcSize.width / 2
@@ -198,9 +203,14 @@ fun LineChart(
                 .height(height)
                 .semantics { contentDescription = description },
         ) {
-            val maxValue = (yMax ?: series.maxOfOrNull { s ->
-                s.values.maxOrNull() ?: 0.0
-            } ?: 100.0).coerceAtLeast(1.0)
+            val rawMax = yMax ?: series.maxOfOrNull { s ->
+                s.values.filter { it.isFinite() }.maxOrNull() ?: 0.0
+            } ?: 100.0
+            val maxValue = if (rawMax.isFinite()) {
+                rawMax.coerceIn(1.0, 1.0e15)
+            } else {
+                100.0
+            }
             // Grade horizontal em 0/25/50/75/100%.
             for (step in 0..4) {
                 val y = size.height - size.height * step / 4f
@@ -215,7 +225,8 @@ fun LineChart(
                 if (item.values.size < 2) continue
                 val stepX = size.width / (item.values.size - 1)
                 val points = item.values.mapIndexed { index, value ->
-                    val fraction = (value / maxValue).coerceIn(0.0, 1.0)
+                    val safeValue = if (value.isFinite()) value else 0.0
+                    val fraction = (safeValue / maxValue).coerceIn(0.0, 1.0)
                     Offset(
                         x = index * stepX,
                         y = size.height - (fraction * size.height).toFloat(),
@@ -390,7 +401,12 @@ fun SwitchRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -410,7 +426,8 @@ fun SwitchRow(
         }
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            // A linha inteira é o toggle (um alvo só para acessibilidade).
+            onCheckedChange = null,
             enabled = enabled,
         )
     }
@@ -429,7 +446,7 @@ fun PercentBar(percent: Double, color: Color, modifier: Modifier = Modifier) {
             color = track,
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
         )
-        val fraction = (percent.coerceIn(0.0, 100.0) / 100.0).toFloat()
+        val fraction = (Formatters.sanitizePercent(percent) / 100.0).toFloat()
         if (fraction > 0f) {
             drawRoundRect(
                 color = color,

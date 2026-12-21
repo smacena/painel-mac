@@ -16,11 +16,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -29,6 +32,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import br.dev.painelmac.data.local.AppSettings
 import br.dev.painelmac.diagnostics.DiagLog
+import br.dev.painelmac.domain.StreamConsumer
+import br.dev.painelmac.service.MonitorService
 import br.dev.painelmac.ui.dashboard.DashboardScreen
 import br.dev.painelmac.ui.dashboard.DetailKind
 import br.dev.painelmac.ui.dashboard.DetailScreen
@@ -44,10 +49,31 @@ import br.dev.painelmac.ui.settings.PairedDevicesScreen
 import br.dev.painelmac.ui.settings.PanelSettingsScreen
 import br.dev.painelmac.ui.settings.SettingsScreen
 import br.dev.painelmac.ui.theme.PainelMacTheme
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+
+    /** Últimas configurações conhecidas, para decisões síncronas. */
+    @Volatile
+    private var latestSettings: AppSettings? = null
+
+    /**
+     * Pedido de navegação de intent novo (notificação/widget): tratado
+     * explicitamente na composição, sem recreate (que perdia o destino
+     * quando o estado salvo já tinha navegado).
+     */
+    private val navigationRequest =
+        androidx.compose.runtime.mutableStateOf<NavigationRequest?>(null)
+    private var navigationNonce = 0L
+    private var lastMonitorStartAttemptMs = 0L
+
+    data class NavigationRequest(
+        val macId: String?,
+        val openPanel: Boolean,
+        val nonce: Long,
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,6 +102,7 @@ class MainActivity : ComponentActivity() {
                         settings = settings,
                         openPanelOnStart = openPanel,
                         openMacIdOnStart = openMacId,
+                        navigationRequest = navigationRequest.value,
                     )
                 }
             }
@@ -87,76 +114,117 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val navigate = intent.getBooleanExtra(EXTRA_NAVIGATE, false)
         val macId = intent.getStringExtra(EXTRA_MAC_ID)
         val openPanel = intent.getBooleanExtra(EXTRA_OPEN_PANEL, false)
-        if (macId != null || openPanel) {
-            // Recria o conteúdo para navegar ao destino do toque.
-            recreate()
+        if (navigate || macId != null || openPanel) {
+            navigationRequest.value = NavigationRequest(
+                macId = macId?.takeIf { it.isNotBlank() },
+                openPanel = openPanel,
+                nonce = ++navigationNonce,
+            )
         }
     }
 
     private fun applyShowWhenLocked(container: AppContainer) {
-        kotlinx.coroutines.CoroutineScope(
-            kotlinx.coroutines.Dispatchers.Main,
-        ).launch {
-            val settings = container.settingsStore.settings.first()
-            val show = settings.panel.enabled &&
-                settings.panel.showWhenLocked
-            if (Build.VERSION.SDK_INT >= 27) {
-                setShowWhenLocked(show)
-                setTurnScreenOn(show)
-            } else if (show) {
-                @Suppress("DEPRECATION")
-                window.addFlags(
-                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                        WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
-                )
-            }
+        // Reage a mudanças da configuração, não só à leitura inicial.
+        lifecycleScope.launch {
+            container.settingsStore.settings
+                .map { it.panel.enabled && it.panel.showWhenLocked }
+                .distinctUntilChanged()
+                .collect { show ->
+                    if (Build.VERSION.SDK_INT >= 27) {
+                        setShowWhenLocked(show)
+                        setTurnScreenOn(show)
+                    } else if (show) {
+                        @Suppress("DEPRECATION")
+                        window.addFlags(
+                            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        window.clearFlags(
+                            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
+                        )
+                    }
+                }
         }
     }
 
     /**
-     * Socket abre com o app em primeiro plano e fecha em onStop, a menos
-     * que o serviço de monitoramento esteja ligado. Tela apagada = sem rede.
+     * Tela apagada/app em segundo plano: suspende os leases de tela de
+     * forma síncrona (sem settings.first() e sem corrida com ON_START).
+     * O lease do serviço de monitoramento, se houver, continua. Ao voltar,
+     * só retomam os leases que alguma tela ainda segura.
      */
     private fun observeLifecycle(container: AppContainer) {
+        lifecycleScope.launch {
+            container.settingsStore.settings.collect { settings ->
+                latestSettings = settings
+                maybeStartMonitorService(settings)
+            }
+        }
         lifecycle.addObserver(LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
-                    kotlinx.coroutines.CoroutineScope(
-                        kotlinx.coroutines.Dispatchers.Main,
-                    ).launch {
-                        val settings =
-                            container.settingsStore.settings.first()
-                        if (!settings.monitorService) {
-                            container.repository.pause()
-                            DiagLog.log("App em segundo plano: stream pausado")
-                        }
-                    }
+                    // Contador de activities: rotação/multi-window não
+                    // suspende o stream se outra activity segue visível.
+                    container.repository.activityStopped()
                 }
                 Lifecycle.Event.ON_START -> {
-                    val state = container.repository.state.value
-                    val mac = state.mac
-                    if (mac != null && state.paused) {
-                        container.repository.start(mac, state.intervalSeconds)
-                    }
+                    container.repository.activityStarted()
+                    latestSettings?.let { maybeStartMonitorService(it) }
                 }
                 else -> Unit
             }
         })
     }
 
+    /**
+     * Config ligada mas serviço morto (timeout do FGS, kill do sistema):
+     * religa ao abrir o app, do primeiro plano (onde o FGS é permitido),
+     * com throttle para não insistir se o sistema recusar.
+     */
+    private fun maybeStartMonitorService(settings: AppSettings) {
+        if (!settings.monitorService || settings.defaultMac == null) return
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        if (MonitorService.isAlive()) return
+        val now = System.currentTimeMillis()
+        if (now - lastMonitorStartAttemptMs < MONITOR_START_THROTTLE_MS) {
+            return
+        }
+        lastMonitorStartAttemptMs = now
+        if (MonitorService.start(this)) {
+            DiagLog.log("Monitoramento religado ao abrir o app")
+        }
+    }
+
     private fun observeAlerts(container: AppContainer) {
-        kotlinx.coroutines.CoroutineScope(
-            kotlinx.coroutines.Dispatchers.Main,
-        ).launch {
-            container.repository.alerts.collect { event ->
-                // Com o serviço ligado, é ele quem notifica (sem duplicar).
-                val settings = container.settingsStore.settings.first()
-                if (settings.monitorService) return@collect
-                val mac = container.repository.state.value.mac
-                    ?: return@collect
-                container.alertNotifier.notifyAlert(mac.id, mac.name, event)
+        // lifecycleScope + repeatOnLifecycle: um coletor só, sem duplicar a
+        // cada rotação/recriação e sem coletar com a tela apagada.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                container.repository.alerts.collect { event ->
+                    // Só suprime se o serviço está realmente vivo
+                    // (heartbeat); config ligada com serviço morto não
+                    // pode engolir o alerta. Dedupe no AlertNotifier
+                    // cobre a corrida tela x serviço.
+                    if (latestSettings?.monitorService == true &&
+                        MonitorService.isAlive()
+                    ) {
+                        return@collect
+                    }
+                    val macId = event.macId.ifBlank {
+                        container.repository.state.value.mac?.id.orEmpty()
+                    }
+                    val macName = event.macName.ifBlank {
+                        container.repository.state.value.mac?.name.orEmpty()
+                    }
+                    if (macId.isBlank()) return@collect
+                    container.alertNotifier.notifyAlert(macId, macName, event)
+                }
             }
         }
     }
@@ -164,6 +232,8 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_MAC_ID = "extra_mac_id"
         const val EXTRA_OPEN_PANEL = "extra_open_panel"
+        const val EXTRA_NAVIGATE = "extra_navigate"
+        private const val MONITOR_START_THROTTLE_MS = 30_000L
     }
 }
 
@@ -173,9 +243,10 @@ private fun AppNavigation(
     settings: AppSettings,
     openPanelOnStart: Boolean,
     openMacIdOnStart: String?,
+    navigationRequest: MainActivity.NavigationRequest? = null,
 ) {
     val navController = rememberNavController()
-    var initialNavigationDone by remember { mutableStateOf(false) }
+    var initialNavigationDone by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(settings.defaultMac?.id, settings.panel.enabled) {
         if (initialNavigationDone) return@LaunchedEffect
@@ -194,6 +265,31 @@ private fun AppNavigation(
                 navController.navigate("dashboard/${targetMac.id}")
             }
             else -> Unit
+        }
+    }
+
+    // Intent novo (notificação/widget) com o app já aberto/recriado:
+    // navega ao destino do toque, uma vez por nonce.
+    var handledNavigationNonce by rememberSaveable {
+        androidx.compose.runtime.mutableLongStateOf(0L)
+    }
+    LaunchedEffect(navigationRequest?.nonce, settings.macs) {
+        val request = navigationRequest ?: return@LaunchedEffect
+        if (request.nonce == handledNavigationNonce) {
+            return@LaunchedEffect
+        }
+        val targetMac = settings.macById(request.macId)
+            ?: settings.defaultMac
+            ?: return@LaunchedEffect
+        handledNavigationNonce = request.nonce
+        val route = if (request.openPanel || settings.panel.enabled) {
+            "panel/${targetMac.id}"
+        } else {
+            "dashboard/${targetMac.id}"
+        }
+        navController.navigate(route) {
+            popUpTo("devices") { inclusive = false }
+            launchSingleTop = true
         }
     }
 
@@ -294,7 +390,9 @@ private fun AppNavigation(
                     mac = mac,
                     settings = settings,
                     onExit = {
-                        container.repository.pause()
+                        container.repository.release(
+                            StreamConsumer.PANEL, immediate = true,
+                        )
                         navController.navigate("devices") {
                             popUpTo("devices") { inclusive = true }
                         }

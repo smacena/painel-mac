@@ -19,11 +19,14 @@ data class QuietHours(
     val endHour: Int = 7,
 ) {
     fun contains(hour: Int): Boolean {
-        if (!enabled || startHour == endHour) return false
-        return if (startHour < endHour) {
-            hour in startHour until endHour
+        val start = startHour.coerceIn(0, 23)
+        val end = endHour.coerceIn(0, 23)
+        val safeHour = hour.coerceIn(0, 23)
+        if (!enabled || start == end) return false
+        return if (start < end) {
+            safeHour in start until end
         } else {
-            hour >= startHour || hour < endHour
+            safeHour >= start || safeHour < end
         }
     }
 }
@@ -44,6 +47,9 @@ data class AlertEvent(
     val type: AlertType,
     val value: Double,
     val timestampMs: Long,
+    /** Mac de origem, preenchido pelo repositório (notificação por Mac). */
+    val macId: String = "",
+    val macName: String = "",
 )
 
 /**
@@ -57,15 +63,59 @@ class AlertEngine(private var config: AlertConfig = AlertConfig()) {
         var armed: Boolean = true
         var lastNotifiedMs: Long? = null
         var firedOffline: Boolean = false
+        /** Não dispara antes disto (quiet hours / mudança de threshold). */
+        var notBeforeMs: Long = 0L
+    }
+
+    init {
+        config = sanitize(config)
     }
 
     private val states = AlertType.values().associateWith { RuleState() }
     private var hasConnectedOnce: Boolean = false
     private var lastDiskCheckMs: Long? = null
+    /** Regras que ganham carência na próxima amostra (sem relógio aqui). */
+    private val pendingGrace = mutableSetOf<AlertType>()
 
     fun updateConfig(newConfig: AlertConfig) {
-        config = newConfig
+        val sanitized = sanitize(newConfig)
+        // Desligar (geral ou offline) zera o estado: ao reativar, nenhum
+        // alerta antigo dispara de imediato por tempo acumulado velho.
+        val turnedOff = (config.enabled && !sanitized.enabled) ||
+            (config.offlineEnabled && !sanitized.offlineEnabled)
+        val turnedOn = (!config.enabled && sanitized.enabled) ||
+            (!config.offlineEnabled && sanitized.offlineEnabled)
+        // Mudança de threshold não dispara na hora (ex.: subir o limite
+        // de bateria com a bateria já abaixo do novo valor): a regra
+        // alterada ganha carência e recomeça a contagem de duração.
+        val changed = mutableSetOf<AlertType>()
+        if (config.cpuThreshold != sanitized.cpuThreshold) {
+            changed += AlertType.CPU
+        }
+        if (config.memoryThreshold != sanitized.memoryThreshold) {
+            changed += AlertType.MEMORY
+        }
+        if (config.swapThreshold != sanitized.swapThreshold) {
+            changed += AlertType.SWAP
+        }
+        if (config.diskThreshold != sanitized.diskThreshold) {
+            changed += AlertType.DISK
+        }
+        if (config.batteryThreshold != sanitized.batteryThreshold) {
+            changed += AlertType.BATTERY
+        }
+        config = sanitized
+        if (turnedOff || turnedOn) {
+            reset()
+            // Religar não dispara disco/bateria de imediato pelo reset.
+            pendingGrace += AlertType.values()
+        } else {
+            pendingGrace += changed
+        }
     }
+
+    private fun sanitize(raw: AlertConfig): AlertConfig =
+        AlertThresholds.clamp(raw)
 
     fun reset() {
         states.values.forEach {
@@ -73,19 +123,43 @@ class AlertEngine(private var config: AlertConfig = AlertConfig()) {
             it.armed = true
             it.lastNotifiedMs = null
             it.firedOffline = false
+            it.notBeforeMs = 0L
         }
+        pendingGrace.clear()
         hasConnectedOnce = false
         lastDiskCheckMs = null
     }
 
-    fun evaluate(sample: AlertSample, quiet: Boolean): List<AlertEvent> {
+    fun evaluate(rawSample: AlertSample, quiet: Boolean): List<AlertEvent> {
         if (!config.enabled) return emptyList()
+        if (pendingGrace.isNotEmpty()) {
+            pendingGrace.forEach { type ->
+                val state = state(type)
+                state.sinceMs = null
+                state.notBeforeMs = rawSample.timestampMs + GRACE_MS
+            }
+            pendingGrace.clear()
+        }
+        val sample = rawSample.copy(
+            cpuPercent = Formatters.sanitizePercent(rawSample.cpuPercent),
+            cpuMaxPercent = Formatters.sanitizePercent(rawSample.cpuMaxPercent),
+            memoryPercent = Formatters.sanitizePercent(rawSample.memoryPercent),
+            swapPercent = Formatters.sanitizePercent(rawSample.swapPercent),
+            diskPercent = Formatters.sanitizePercent(rawSample.diskPercent),
+            batteryPercent = rawSample.batteryPercent?.coerceIn(0, 100),
+        )
         val events = mutableListOf<AlertEvent>()
         if (sample.connected) {
             val offlineState = state(AlertType.OFFLINE)
             if (offlineState.firedOffline) {
                 offlineState.firedOffline = false
-                events += AlertEvent(AlertType.BACK_ONLINE, 0.0, sample.timestampMs)
+                // Horário silencioso também cala o "voltou": sem notificação
+                // atrasada quando o silêncio acabar.
+                if (!quiet) {
+                    events += AlertEvent(
+                        AlertType.BACK_ONLINE, 0.0, sample.timestampMs,
+                    )
+                }
             }
             offlineState.sinceMs = null
             offlineState.armed = true
@@ -130,10 +204,21 @@ class AlertEngine(private var config: AlertConfig = AlertConfig()) {
     private fun evaluateOffline(sample: AlertSample, quiet: Boolean): AlertEvent? {
         if (!config.offlineEnabled || !hasConnectedOnce) return null
         val state = state(AlertType.OFFLINE)
-        val since = state.sinceMs ?: sample.timestampMs.also { state.sinceMs = it }
+        var since = state.sinceMs ?: sample.timestampMs.also { state.sinceMs = it }
+        if (since > sample.timestampMs) {
+            since = sample.timestampMs
+            state.sinceMs = since
+        }
+        if (quiet) {
+            // Silêncio não acumula: ao acabar, a contagem recomeça e
+            // nada dispara atrasado pelo tempo em silêncio.
+            state.sinceMs = sample.timestampMs
+            state.notBeforeMs = sample.timestampMs + GRACE_MS
+            return null
+        }
         if (sample.timestampMs - since < OFFLINE_MIN_MS) return null
         if (!state.armed || !cooldownPassed(state, sample.timestampMs)) return null
-        if (quiet) return null
+        if (sample.timestampMs < state.notBeforeMs) return null
         state.armed = false
         state.firedOffline = true
         state.lastNotifiedMs = sample.timestampMs
@@ -152,9 +237,20 @@ class AlertEngine(private var config: AlertConfig = AlertConfig()) {
             }
             return null
         }
+        // Horário silencioso: só bateria abaixo de 10% passa; o resto
+        // ganha carência para não disparar atrasado ao fim do silêncio.
+        if (quiet && percent >= QUIET_BATTERY_LIMIT) {
+            state.notBeforeMs = sample.timestampMs + GRACE_MS
+            return null
+        }
         if (!state.armed || !cooldownPassed(state, sample.timestampMs)) return null
-        // Horário silencioso: só bateria abaixo de 10% passa.
-        if (quiet && percent >= QUIET_BATTERY_LIMIT) return null
+        // Bateria crítica fura a carência (é o caso que o quiet hours
+        // já deixava passar).
+        if (percent >= QUIET_BATTERY_LIMIT &&
+            sample.timestampMs < state.notBeforeMs
+        ) {
+            return null
+        }
         state.armed = false
         state.lastNotifiedMs = sample.timestampMs
         return AlertEvent(AlertType.BATTERY, percent.toDouble(), sample.timestampMs)
@@ -174,10 +270,21 @@ class AlertEngine(private var config: AlertConfig = AlertConfig()) {
             if (value < threshold - HYSTERESIS) state.armed = true
             return null
         }
-        val since = state.sinceMs ?: sample.timestampMs.also { state.sinceMs = it }
+        var since = state.sinceMs ?: sample.timestampMs.also { state.sinceMs = it }
+        if (since > sample.timestampMs) {
+            since = sample.timestampMs
+            state.sinceMs = since
+        }
+        if (quiet) {
+            // Não acumula duração em silêncio nem dispara atrasado
+            // quando ele acaba: contagem e carência recomeçam.
+            state.sinceMs = sample.timestampMs
+            state.notBeforeMs = sample.timestampMs + GRACE_MS
+            return null
+        }
         if (sample.timestampMs - since < minDurationMs) return null
         if (!state.armed || !cooldownPassed(state, sample.timestampMs)) return null
-        if (quiet) return null
+        if (sample.timestampMs < state.notBeforeMs) return null
         state.armed = false
         state.lastNotifiedMs = sample.timestampMs
         return AlertEvent(type, value, sample.timestampMs)
@@ -185,6 +292,7 @@ class AlertEngine(private var config: AlertConfig = AlertConfig()) {
 
     private fun cooldownPassed(state: RuleState, nowMs: Long): Boolean {
         val last = state.lastNotifiedMs ?: return true
+        if (nowMs < last) return true
         return nowMs - last >= COOLDOWN_MS
     }
 
@@ -199,5 +307,7 @@ class AlertEngine(private var config: AlertConfig = AlertConfig()) {
         const val COOLDOWN_MS = 600_000L
         const val HYSTERESIS = 5.0
         const val QUIET_BATTERY_LIMIT = 10
+        /** Carência após quiet hours/mudança de threshold/religar. */
+        const val GRACE_MS = 60_000L
     }
 }

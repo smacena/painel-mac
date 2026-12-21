@@ -52,5 +52,15 @@
   },
   "temperature": null,
   "uptime_seconds": 345600,
-  "aggregate": null
+  "aggregate": {
+    "seconds": 30.0,
+    "samples": 6,
+    "cpu_avg": 18.2,
+    "cpu_max": 71.5,
+    "mem_max": 63.1,
+    "net_up_avg_bps": 8123.0,
+    "net_down_avg_bps": 420551.0,
+    "net_up_max_bps": 91234.0,
+    "net_down_max_bps": 3405512.0
+  }
 }

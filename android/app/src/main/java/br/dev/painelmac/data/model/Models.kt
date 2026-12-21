@@ -1,5 +1,8 @@
 package br.dev.painelmac.data.model
 
+import br.dev.painelmac.domain.Formatters
+import br.dev.painelmac.domain.StreamConnectionKey
+
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -93,7 +96,8 @@ data class BatteryDto(
 
 @Serializable
 data class AggregateDto(
-    val seconds: Int = 0,
+    /** Janela real em segundos: o agente envia float (ex.: 2.0), não inteiro. */
+    val seconds: Double = 0.0,
     val samples: Int = 0,
     @SerialName("cpu_avg") val cpuAvg: Double = 0.0,
     @SerialName("cpu_max") val cpuMax: Double = 0.0,
@@ -121,13 +125,16 @@ data class StatsDto(
 
     /** Com janela agregada o medidor mostra a média; o pico vai de marcador. */
     val displayCpuPercent: Double
-        get() = aggregate?.cpuAvg ?: cpu.percent
+        get() = Formatters.sanitizePercent(aggregate?.cpuAvg ?: cpu.percent)
 
     val displayUploadBps: Double
-        get() = aggregate?.netUpAvgBps ?: network.uploadBps
+        get() = sanitizeRate(aggregate?.netUpAvgBps ?: network.uploadBps)
 
     val displayDownloadBps: Double
-        get() = aggregate?.netDownAvgBps ?: network.downloadBps
+        get() = sanitizeRate(aggregate?.netDownAvgBps ?: network.downloadBps)
+
+    private fun sanitizeRate(value: Double): Double =
+        if (value.isFinite()) value.coerceIn(0.0, 1.0e15) else 0.0
 }
 
 @Serializable
@@ -155,7 +162,8 @@ data class ProcessDto(
     @SerialName("cpu_percent") val cpuPercent: Double = 0.0,
     @SerialName("memory_bytes") val memoryBytes: Long = 0,
     @SerialName("memory_percent") val memoryPercent: Double = 0.0,
-    val user: String = "",
+    /** O agente envia `null` quando o psutil não sabe o dono do processo. */
+    val user: String? = null,
 )
 
 @Serializable
@@ -221,6 +229,8 @@ data class ClipboardFullItemDto(
     val text: String = "",
     val size: Long = 0,
     @SerialName("source_app") val sourceApp: String? = null,
+    /** Metadados da imagem; `null` em itens de texto (igual ao agente). */
+    val image: ClipboardImageDto? = null,
 )
 
 @Serializable
@@ -274,4 +284,25 @@ data class MacDevice(
     val tlsFingerprint: String? = null,
 ) {
     val endpointKey: String get() = "${host.lowercase()}:$port"
+
+    /** Chave completa do transporte (host/token/TLS/intervalo). */
+    fun connectionKey(intervalSeconds: Int): StreamConnectionKey =
+        StreamConnectionKey.of(
+            macId = id,
+            host = host,
+            port = port,
+            token = token,
+            tls = tls,
+            tlsFingerprint = tlsFingerprint,
+            intervalSeconds = intervalSeconds,
+        )
+
+    /** Chave do socket do teclado: endpoint + token + TLS. */
+    val socketKey: String
+        get() = listOf(
+            id, host.lowercase(), port.toString(), token,
+            tls.toString(),
+            tlsFingerprint.orEmpty().lowercase()
+                .filter { it.isLetterOrDigit() },
+        ).joinToString("|")
 }

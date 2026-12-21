@@ -6,8 +6,30 @@ __pycache__/
 *.egg-info/
 .gradle/
 build/
+dist/
 local.properties
+.DS_Store
+.idea/
+
+# Segredos e estado do agente (nunca commitar)
+.env*
+!.env.example
+*.pem
+*.key
 *.jks
 *.keystore
 keystore.properties
-.DS_Store
+devices.json
+pairing.json
+config.json
+
+# Artefatos gerados
+*.apk
+*.aab
+*.dmg
+*.log
+
+# Build do PainelMac.app (macos-app/build-app.sh)
+macos-app/.build-venv/
+macos-app/.build-work/
+macos-app/dist/

@@ -1,6 +1,7 @@
 """Modelos Pydantic: a única definição do contrato da API (seção 7).
 
-Exportável como OpenAPI pelo FastAPI (``/openapi.json``).
+O contrato público vive em ``docs/API.md``; /docs e /openapi.json ficam
+desligados no servidor.
 """
 
 from __future__ import annotations

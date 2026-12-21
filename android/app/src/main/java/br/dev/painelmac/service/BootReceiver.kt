@@ -12,8 +12,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * Abre o painel ao ligar o tablet, somente se o modo painel estiver ligado.
- * O Android só entrega BOOT_COMPLETED depois que o app foi aberto uma vez.
+ * Ao ligar o aparelho: religa o monitoramento se ele estava ligado (mesmo
+ * sem modo painel) e abre o painel somente se o modo painel estiver
+ * ligado. O Android só entrega BOOT_COMPLETED depois que o app foi
+ * aberto uma vez. Se o sistema recusar o FGS no boot, o app religa ao
+ * abrir (MainActivity) — a config continua ligada.
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -24,6 +27,10 @@ class BootReceiver : BroadcastReceiver() {
             try {
                 val container = (appContext as PainelMacApp).container
                 val settings = container.settingsStore.settings.first()
+                if (settings.monitorService && settings.defaultMac != null) {
+                    DiagLog.log("Boot: religando monitoramento")
+                    MonitorService.start(appContext)
+                }
                 if (settings.panel.enabled && settings.defaultMac != null) {
                     DiagLog.log("Boot: abrindo modo painel")
                     val launch = Intent(appContext, MainActivity::class.java).apply {

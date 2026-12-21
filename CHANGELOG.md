@@ -6,6 +6,13 @@ versionamento [SemVer](https://semver.org/lang/pt-BR/).
 ## [1.0.0] - 2026-12-20
 
 ### Adicionado
+- App do Mac (`PainelMac.dmg` na release): casca Swift de barra de
+  menus com o agente embutido (PyInstaller), sem precisar de terminal
+  nem do Python instalado — caminho principal de instalação no Mac.
+  Código de pareamento pelo menu, histórico da área de transferência
+  liga/desliga, início no login, assume sozinho se um agente externo
+  (install.sh) parar, e o agente filho sai junto se o app morrer
+  (`PAINELMAC_PARENT_PID`).
 - Agente Python para macOS: métricas (CPU, memória, disco, rede, bateria,
   uptime, processos), histórico de 1 hora, janela agregada média/pico e
   coleta adaptativa.

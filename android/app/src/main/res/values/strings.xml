@@ -54,7 +54,7 @@
     <string name="mac_default_badge">Padrão</string>
     <string name="mac_set_default">Definir como padrão</string>
     <string name="mac_remove_title">Remover %1$s?</string>
-    <string name="mac_remove_message">O pareamento e os dados locais deste Mac serão apagados deste aparelho.</string>
+    <string name="mac_remove_message">Os dados locais deste Mac serão apagados deste aparelho. Atenção: este aparelho continua autorizado no Mac até você revogar em Configurações, Dispositivos pareados.</string>
     <string name="mac_rename_title">Renomear Mac</string>
     <string name="mac_name_label">Nome</string>
     <string name="mac_address">%1$s:%2$d</string>
@@ -97,6 +97,13 @@
     <string name="pair_error_rate_limited">Muitas tentativas. Aguarde alguns minutos e tente de novo.</string>
     <string name="pair_error_generic">Não foi possível parear: %1$s</string>
     <string name="pair_success">Mac pareado com sucesso.</string>
+    <string name="pair_info_failed_saved">Pareamento salvo, mas a confirmação com o Mac falhou. Abra o Mac na lista para conferir a conexão; se o token tiver sido recusado, pareie de novo.</string>
+    <string name="manual_error_tls_fingerprint">Com HTTPS ligado, informe o fingerprint SHA-256 completo (64 caracteres hexadecimais) impresso pelo painelmac pair.</string>
+    <string name="mac_token_unreadable">Token ilegível para: %1$s. O pareamento foi preservado, mas não dá para conectar; remova e pareie de novo se o problema continuar.</string>
+    <string name="mac_options">Opções do Mac</string>
+    <string name="settings_unreadable">As configurações gravadas estão ilegíveis e voltaram ao padrão nesta leitura. O arquivo foi preservado; se continuar, reinstale ou limpe os dados do app.</string>
+    <string name="hour_decrease">Diminuir hora</string>
+    <string name="hour_increase">Aumentar hora</string>
 
     <!-- Dashboard -->
     <string name="dashboard_processes">Processos</string>
@@ -198,7 +205,7 @@
     <string name="alert_offline_hint">Desligado por padrão: na bateria o Mac dorme rápido e o agente para de responder.</string>
     <string name="alert_threshold_percent">Limite: %1$d%%</string>
     <string name="alert_quiet_hours">Horário silencioso</string>
-    <string name="alert_quiet_hint">Sem notificações nesse intervalo, exceto bateria abaixo de 10%%.</string>
+    <string name="alert_quiet_hint">Sem notificações nesse intervalo, exceto bateria abaixo de 10%.</string>
     <string name="alert_quiet_start">Início: %1$dh</string>
     <string name="alert_quiet_end">Fim: %1$dh</string>
     <string name="alert_channel_cpu_memory">CPU e memória</string>
@@ -259,7 +266,11 @@
     <string name="paired_revoke_message">Esse dispositivo perde o acesso na hora e precisará parear de novo.</string>
     <string name="paired_forget_mac">Esquecer este Mac</string>
     <string name="paired_forget_title">Esquecer %1$s?</string>
-    <string name="paired_forget_message">Revoga este aparelho no Mac e apaga os dados locais dele.</string>
+    <string name="paired_forget_message">Revoga este aparelho no Mac e apaga os dados locais dele. Se o Mac não responder, nada é apagado sem você confirmar.</string>
+    <string name="paired_revoke_error">Não foi possível revogar %1$s. Ele continua autorizado no Mac; tente de novo com o Mac acessível.</string>
+    <string name="paired_forget_failed_title">Não foi possível revogar no Mac</string>
+    <string name="paired_forget_failed_message">O Mac não respondeu à revogação, então este aparelho continua autorizado nele. Você pode apagar só os dados locais mesmo assim, mas para cortar o acesso de verdade revogue depois em Dispositivos pareados, com o Mac acessível.</string>
+    <string name="paired_forget_local_only">Apagar só os dados locais</string>
     <string name="paired_error">Não foi possível carregar os dispositivos.</string>
     <string name="paired_empty">Nenhum dispositivo listado.</string>
     <string name="paired_select_mac">Mac</string>
@@ -376,4 +387,21 @@
     <string name="widget_no_mac">Nenhum Mac padrão</string>
     <string name="widget_updated_at">Atualizado às %1$s</string>
     <string name="widget_description">CPU, memória e disco do Mac padrão</string>
+    <string name="ime_history_unreadable">O histórico deste celular está ilegível e foi preservado. Limpar tudo apaga o arquivo ilegível (celular e fixados).</string>
+    <string name="ime_history_error">Não foi possível gravar o histórico deste celular.</string>
+    <string name="ime_clear_unreadable_message">O arquivo do histórico está ilegível. Apagar remove o arquivo inteiro: histórico do celular e fixados.</string>
+    <string name="clipboard_clear_unreadable">Apagar histórico ilegível</string>
+    <string name="macs_unreadable">Os Macs pareados gravados estão ilegíveis. Nada foi apagado; você pode descartar os dados ilegíveis (o conteúdo bruto fica em backup) e parear de novo.</string>
+    <string name="macs_dropped">%1$d Mac(s) gravado(s) estavam ilegíveis e foram ignorados; os demais foram recuperados.</string>
+    <string name="macs_discard_button">Descartar dados ilegíveis</string>
+    <string name="macs_discard_title">Descartar dados ilegíveis?</string>
+    <string name="macs_discard_message">O conteúdo bruto fica guardado em backup interno e a lista ilegível é limpa. Depois é só parear de novo.</string>
+    <string name="settings_ack_button">Entendi</string>
+    <string name="monitor_start_failed">O sistema recusou iniciar o monitoramento agora. Tente de novo com o app aberto.</string>
+    <string name="pair_error_save_failed">Não foi possível salvar o pareamento neste aparelho. Verifique o armazenamento e tente de novo.</string>
+    <string name="paired_forget_local_only_message">Este pareamento não tem identificador do dispositivo, então não dá para revogar o acesso no Mac por aqui. Apagar remove só os dados locais e este aparelho continua autorizado no Mac; para cortar o acesso, revogue em Dispositivos pareados no Mac.</string>
+    <string name="widget_stale">Dados antigos — sem conexão recente</string>
+    <string name="widget_stale_age">Dados de há %1$s — sem conexão recente</string>
+    <string name="widget_age">há %1$s</string>
+    <string name="ime_paste_error">Não foi possível colar neste campo.</string>
 </resources>

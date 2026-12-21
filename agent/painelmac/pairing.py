@@ -39,6 +39,7 @@ def print_pairing(
     port: int,
     machine_name: str,
     tls_fingerprint: str | None = None,
+    validity_label: str = "5 minutos",
 ) -> str:
     """Imprime endereço, código, validade e QR em ASCII; devolve a URL."""
     host = local_ip()
@@ -47,7 +48,7 @@ def print_pairing(
     print(f"Painel Mac: {machine_name}")
     print(f"Endereço: {scheme}://{host}:{port}/  (painel web)")
     print(f"Código de pareamento: {code}")
-    print("Validade: 5 minutos, uso único. Não compartilhe foto desta tela.")
+    print(f"Validade: {validity_label}, uso único. Não compartilhe foto desta tela.")
     if tls_fingerprint:
         print(f"Fingerprint do certificado (SHA-256): {tls_fingerprint}")
     print(f"URL do QR: {url}")

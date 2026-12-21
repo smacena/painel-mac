@@ -8,6 +8,14 @@
       "memory_bytes": 612368384,
       "memory_percent": 3.6,
       "user": "sandro"
+    },
+    {
+      "pid": 1,
+      "name": "launchd",
+      "cpu_percent": 0.1,
+      "memory_bytes": 12582912,
+      "memory_percent": 0.1,
+      "user": null
     }
   ]
 }

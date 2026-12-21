@@ -51,9 +51,30 @@ class AlertNotifier(private val context: Context) {
         channels.forEach { manager.createNotificationChannel(it) }
     }
 
+    /**
+     * Dedupe por identidade do alerta (Mac, tipo, instante): o mesmo
+     * evento coletado pela tela e pelo serviço notifica uma vez só.
+     */
+    private val notifiedKeys = LinkedHashMap<String, Long>()
+
+    private fun markNotified(macId: String, event: AlertEvent): Boolean =
+        synchronized(notifiedKeys) {
+            val key = "$macId|${event.type}|${event.timestampMs}"
+            if (notifiedKeys.containsKey(key)) {
+                false
+            } else {
+                notifiedKeys[key] = System.currentTimeMillis()
+                while (notifiedKeys.size > MAX_DEDUPE_KEYS) {
+                    notifiedKeys.remove(notifiedKeys.keys.first())
+                }
+                true
+            }
+        }
+
     fun notifyAlert(macId: String, macName: String, event: AlertEvent) {
         ensureChannels()
         if (!canPost()) return
+        if (!markNotified(macId, event)) return
         val channel = when (event.type) {
             AlertType.CPU, AlertType.MEMORY, AlertType.SWAP -> CHANNEL_CPU_MEMORY
             AlertType.DISK -> CHANNEL_DISK
@@ -76,11 +97,12 @@ class AlertNotifier(private val context: Context) {
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setAutoCancel(true)
-            .setContentIntent(openMacIntent(macId, event.type.ordinal))
+            .setContentIntent(openMacIntent(macId, notificationId(macId, event)))
             .build()
         try {
+            // ID por (Mac, tipo): alertas de Macs diferentes não se apagam.
             NotificationManagerCompat.from(context)
-                .notify(NOTIFICATION_BASE + event.type.ordinal, notification)
+                .notify(notificationId(macId, event), notification)
         } catch (error: SecurityException) {
             // Sem permissão de notificação: o alerta fica só no app.
         }
@@ -120,12 +142,16 @@ class AlertNotifier(private val context: Context) {
             .build()
     }
 
+    private fun notificationId(macId: String, event: AlertEvent): Int =
+        notificationIdFor(macId, event.type)
+
     private fun openMacIntent(macId: String, requestCode: Int): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(MainActivity.EXTRA_MAC_ID, macId)
+            putExtra(MainActivity.EXTRA_NAVIGATE, true)
         }
         return PendingIntent.getActivity(
             context, requestCode, intent,
@@ -152,5 +178,15 @@ class AlertNotifier(private val context: Context) {
         const val MONITOR_NOTIFICATION_ID = 1001
         private const val NOTIFICATION_BASE = 2000
         private const val MONITOR_REQUEST_CODE = 900
+        private const val MAX_DEDUPE_KEYS = 128
+
+        /**
+         * ID estável por (Mac, tipo) com faixa larga (20 bits do hash):
+         * colisão entre Macs diferentes é rara, não 1 em 1024.
+         */
+        fun notificationIdFor(macId: String, type: AlertType): Int =
+            NOTIFICATION_BASE +
+                (macId.hashCode() and 0xFFFFF) * AlertType.values().size +
+                type.ordinal
     }
 }

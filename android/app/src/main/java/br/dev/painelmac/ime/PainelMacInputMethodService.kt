@@ -30,6 +30,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -57,7 +59,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -91,15 +95,21 @@ import br.dev.painelmac.domain.MacClipboardState
 import br.dev.painelmac.domain.PanelItem
 import br.dev.painelmac.domain.PasswordFieldDetector
 import br.dev.painelmac.domain.TempFileCleaner
+import br.dev.painelmac.domain.TextEditing
+import br.dev.painelmac.domain.ThumbnailSizing
 import br.dev.painelmac.ui.theme.PainelMacTheme
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Teclado somente de colagem: sem teclas de letras, nunca lê o que o
@@ -130,6 +140,11 @@ class PainelMacInputMethodService :
     private var inputViewShown = false
     private var currentEditorInfo: EditorInfo? = null
     private var lastOwnClipText: String? = null
+    /** Geração do campo atual: troca/fim de input invalida async em voo. */
+    private var inputGeneration = 0L
+    private val pasteJobs = mutableSetOf<Job>()
+    /** Serializa capturas/importações do clipboard do celular. */
+    private val captureMutex = Mutex()
 
     private val clipboardListener =
         ClipboardManager.OnPrimaryClipChangedListener {
@@ -142,6 +157,7 @@ class PainelMacInputMethodService :
         lifecycleRegistry.currentState = Lifecycle.State.CREATED
         container = (application as PainelMacApp).container
         panelViewModel = ClipboardPanelViewModel(container)
+        panelViewModel.targetSnapshotProvider = { currentTarget() }
         store.put("clipboard_panel", panelViewModel)
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE)
             as? ClipboardManager
@@ -158,7 +174,9 @@ class PainelMacInputMethodService :
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE)
             as? ClipboardManager
         clipboard?.removePrimaryClipChangedListener(clipboardListener)
-        TempFileCleaner.cleanAll(imageTempDir())
+        // Só arquivos velhos: imagem recém-colada pode ainda estar em uso
+        // pelo app de destino; a limpeza de 10 min cuida do resto.
+        TempFileCleaner.cleanOld(imageTempDir(), System.currentTimeMillis())
         lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
         store.clear()
         serviceScope.cancel()
@@ -184,7 +202,7 @@ class PainelMacInputMethodService :
                     ClipboardPanel(
                         viewModel = panelViewModel,
                         onBackspace = { deleteBackward() },
-                        onSpace = { commitText(" ") },
+                        onSpace = { commitSpace() },
                         onEnter = { performEnter() },
                         onSwitchKeyboard = { switchKeyboard() },
                         onImport = { importCurrentClipboard() },
@@ -222,10 +240,55 @@ class PainelMacInputMethodService :
 
     override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
         super.onStartInput(info, restarting)
+        if (!restarting ||
+            info?.packageName != currentEditorInfo?.packageName ||
+            info?.inputType != currentEditorInfo?.inputType
+        ) {
+            inputGeneration++
+        }
         currentEditorInfo = info
         panelViewModel.onPasswordFieldChanged(
             PasswordFieldDetector.isPassword(info?.inputType ?: 0),
         )
+    }
+
+    override fun onFinishInput() {
+        // Nada assíncrono pode inserir depois que o campo acabou; o
+        // editor é limpo para nenhum alvo velho validar depois.
+        inputGeneration++
+        currentEditorInfo = null
+        pasteJobs.forEach { it.cancel() }
+        pasteJobs.clear()
+        panelViewModel.cancelPendingPaste()
+        panelViewModel.clearSensitiveState()
+        super.onFinishInput()
+    }
+
+    private fun currentTarget(): PasteTarget? {
+        val info = currentEditorInfo ?: return null
+        return PasteTarget(
+            packageName = info.packageName,
+            inputType = info.inputType,
+            contentMimeTypes = EditorInfoCompat.getContentMimeTypes(info)
+                .toList(),
+            inputGeneration = inputGeneration,
+        )
+    }
+
+    private fun isPasswordFieldNow(): Boolean =
+        currentEditorInfo == null ||
+            PasswordFieldDetector.isPassword(currentEditorInfo?.inputType ?: 0)
+
+    /**
+     * O campo de agora ainda é o capturado no toque (e não é senha)?
+     * Fail-closed: alvo ausente ou editor ausente nunca valida.
+     */
+    private fun isTargetStillValid(target: PasteTarget?): Boolean {
+        if (target == null || isPasswordFieldNow()) return false
+        val now = currentTarget() ?: return false
+        return target.packageName == now.packageName &&
+            target.inputType == now.inputType &&
+            target.inputGeneration == now.inputGeneration
     }
 
     // ------------------------------------------------------------------
@@ -234,30 +297,65 @@ class PainelMacInputMethodService :
 
     private fun handlePasteEvent(event: PasteEvent) {
         when (event) {
-            is PasteEvent.Text -> commitText(event.text)
-            is PasteEvent.Image -> pasteImage(event.item)
-            is PasteEvent.CopyImage -> copyImageToClipboard(event.item)
-            is PasteEvent.ShareImage -> shareImage(event.item)
+            is PasteEvent.Text -> {
+                if (isTargetStillValid(event.target)) commitText(event.text)
+            }
+            is PasteEvent.Image -> pasteImage(event.item, event)
+            // Copiar/compartilhar não insere no campo, mas campo de senha
+            // (ou editor desconhecido) bloqueia mesmo assim.
+            is PasteEvent.CopyImage -> {
+                if (!isPasswordFieldNow() &&
+                    !panelViewModel.state.value.passwordField
+                ) {
+                    copyImageToClipboard(event.item, event)
+                }
+            }
+            is PasteEvent.ShareImage -> {
+                if (!isPasswordFieldNow() &&
+                    !panelViewModel.state.value.passwordField
+                ) {
+                    shareImage(event.item, event)
+                }
+            }
         }
     }
 
+    private fun launchPaste(block: suspend () -> Unit): Job {
+        val job = serviceScope.launch { block() }
+        pasteJobs += job
+        job.invokeOnCompletion { pasteJobs -= job }
+        return job
+    }
+
     private fun commitText(text: String) {
-        if (PasswordFieldDetector.isPassword(
-                currentEditorInfo?.inputType ?: 0,
-            )
-        ) {
-            return
-        }
+        if (isPasswordFieldNow()) return
         val connection = currentInputConnection ?: return
         for (chunk in ClipboardPanelLogic.chunkText(text)) {
-            connection.commitText(chunk, 1)
+            if (!connection.commitText(chunk, 1)) {
+                panelViewModel.showMessage(PanelMessage.PASTE_ERROR)
+                return
+            }
         }
         vibrate()
     }
 
+    /** Espaço é tecla do usuário (como backspace/enter): vale em senha. */
+    private fun commitSpace() {
+        val connection = currentInputConnection ?: return
+        if (connection.commitText(" ", 1)) vibrate()
+    }
+
     private fun deleteBackward() {
         val connection = currentInputConnection ?: return
-        connection.deleteSurroundingText(1, 0)
+        // Não parte par de surrogates (emoji) ao apagar.
+        val before = try {
+            connection.getTextBeforeCursor(2, 0)
+        } catch (error: Exception) {
+            null
+        }
+        connection.deleteSurroundingText(
+            TextEditing.backspaceLength(before), 0,
+        )
     }
 
     private fun performEnter() {
@@ -330,62 +428,145 @@ class PainelMacInputMethodService :
 
     private fun capturePhoneClipboard() {
         if (!inputViewShown) return
+        if (isPasswordFieldNow() ||
+            panelViewModel.state.value.passwordField
+        ) {
+            return
+        }
+        val generation = inputGeneration
         serviceScope.launch {
-            val settings = container.settingsStore.settings.first()
-            if (!settings.clipboard.capturePhone ||
-                !settings.clipboard.panelEnabled
-            ) {
-                return@launch
+            // Leitura do clipboard fora da main: conteúdo enorme (HTML/Uri)
+            // não trava a UI do teclado. A decisão final revalida campo,
+            // geração e sensibilidade na main, antes de gravar.
+            val snapshot = withContext(Dispatchers.IO) { readCurrentClip() }
+                ?: return@launch
+            if (snapshot.sensitive || snapshot.tooLarge) return@launch
+            if (snapshot.text == lastOwnClipText) return@launch
+            captureMutex.withLock {
+                if (generation != inputGeneration || isPasswordFieldNow() ||
+                    panelViewModel.state.value.passwordField ||
+                    !inputViewShown
+                ) {
+                    return@withLock
+                }
+                val settings = container.settingsStore.settings.first()
+                if (!settings.clipboard.capturePhone ||
+                    !settings.clipboard.panelEnabled
+                ) {
+                    return@withLock
+                }
+                if (generation != inputGeneration || isPasswordFieldNow()) {
+                    return@withLock
+                }
+                val item = container.phoneHistoryStore.addPhone(snapshot.text)
+                if (item != null) {
+                    panelViewModel.onPhoneCaptured()
+                } else if (container.phoneHistoryStore.persistError.value) {
+                    // Falha de gravação visível, sem fingir que capturou.
+                    panelViewModel.showMessage(PanelMessage.HISTORY_ERROR)
+                }
             }
-            val text = readCurrentClipText() ?: return@launch
-            if (text == lastOwnClipText) return@launch
-            val item = container.phoneHistoryStore.addPhone(text)
-            if (item != null) panelViewModel.onPhoneCaptured()
         }
     }
 
     private fun importCurrentClipboard() {
+        if (panelViewModel.state.value.passwordField ||
+            isPasswordFieldNow()
+        ) {
+            return
+        }
+        val generation = inputGeneration
         serviceScope.launch {
-            val text = readCurrentClipText()
-            if (text.isNullOrBlank()) {
-                panelViewModel.onImportResult(
-                    ClipboardPanelViewModel.ImportResult.EMPTY,
+            val snapshot = withContext(Dispatchers.IO) { readCurrentClip() }
+            captureMutex.withLock {
+                if (snapshot == null || snapshot.text.isBlank()) {
+                    panelViewModel.onImportResult(
+                        ClipboardPanelViewModel.ImportResult.EMPTY,
+                    )
+                    return@withLock
+                }
+                if (snapshot.tooLarge ||
+                    generation != inputGeneration || isPasswordFieldNow() ||
+                    panelViewModel.state.value.passwordField
+                ) {
+                    panelViewModel.onImportResult(
+                        ClipboardPanelViewModel.ImportResult.IGNORED,
+                    )
+                    return@withLock
+                }
+                val decision = ClipboardFilter.evaluate(
+                    snapshot.text, isSensitive = snapshot.sensitive,
                 )
-                return@launch
-            }
-            val decision = ClipboardFilter.evaluate(
-                text, isSensitive = isCurrentClipSensitive(),
-            )
-            if (decision != ClipboardFilter.Decision.STORE) {
+                if (decision != ClipboardFilter.Decision.STORE) {
+                    panelViewModel.onImportResult(
+                        ClipboardPanelViewModel.ImportResult.IGNORED,
+                    )
+                    return@withLock
+                }
+                val item = container.phoneHistoryStore
+                    .addPhone(snapshot.text)
                 panelViewModel.onImportResult(
-                    ClipboardPanelViewModel.ImportResult.IGNORED,
+                    if (item != null) {
+                        ClipboardPanelViewModel.ImportResult.DONE
+                    } else {
+                        ClipboardPanelViewModel.ImportResult.IGNORED
+                    },
                 )
-                return@launch
             }
-            container.phoneHistoryStore.addPhone(text)
-            panelViewModel.onImportResult(
-                ClipboardPanelViewModel.ImportResult.DONE,
-            )
         }
     }
 
-    private fun readCurrentClipText(): String? {
+    private data class ClipSnapshot(
+        val text: String,
+        val sensitive: Boolean,
+        val tooLarge: Boolean = false,
+    )
+
+    /**
+     * Um único primaryClip: sensível e texto do mesmo objeto. Texto/HTML
+     * já presentes são medidos ANTES de qualquer coerção; acima do teto
+     * nem converte. Chamado fora da main (ver capturas acima).
+     */
+    private fun readCurrentClip(): ClipSnapshot? {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE)
             as? ClipboardManager ?: return null
-        if (isCurrentClipSensitive()) return null
         val clip = clipboard.primaryClip ?: return null
         if (clip.itemCount == 0) return null
-        return clip.getItemAt(0).text?.toString()
+        val description = clip.description
+        // Clipe criado pelo próprio app (comando copiado, imagem) não entra.
+        if (description?.label?.toString() == getString(R.string.app_name)) {
+            return null
+        }
+        val sensitive = description?.extras?.getBoolean(
+            "android.content.extra.IS_SENSITIVE", false,
+        ) ?: false
+        val hasText = description?.let {
+            it.hasMimeType("text/plain") || it.hasMimeType("text/html") ||
+                it.hasMimeType("text/uri-list")
+        } ?: true
+        if (!hasText) return null
+        val item = clip.getItemAt(0)
+        val declaredLength = maxOf(
+            item.text?.length ?: 0,
+            item.htmlText?.length ?: 0,
+        )
+        if (declaredLength > MAX_CLIP_CHARS) {
+            return ClipSnapshot("", sensitive, tooLarge = true)
+        }
+        val text = try {
+            item.coerceToText(this)?.toString()
+        } catch (error: Exception) {
+            null
+        } ?: return null
+        if (text.length > MAX_CLIP_CHARS) {
+            return ClipSnapshot("", sensitive, tooLarge = true)
+        }
+        return ClipSnapshot(text, sensitive)
     }
 
-    private fun isCurrentClipSensitive(): Boolean {
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE)
-            as? ClipboardManager ?: return false
-        val description = clipboard.primaryClipDescription ?: return false
-        val extras = description.extras
-        // Chave literal: EXTRA_IS_SENSITIVE só existe no Android 13+.
-        return extras?.getBoolean("android.content.extra.IS_SENSITIVE", false)
-            ?: false
+    private companion object {
+        /** Acima do limite de item (100 KB): nem tenta guardar. */
+        const val MAX_CLIP_CHARS = 256 * 1024
     }
 
     // ------------------------------------------------------------------
@@ -395,29 +576,32 @@ class PainelMacInputMethodService :
     private fun imageTempDir(): File =
         File(cacheDir, "clipboard_images").apply { mkdirs() }
 
-    private fun pasteImage(item: PanelItem) {
-        if (PasswordFieldDetector.isPassword(
-                currentEditorInfo?.inputType ?: 0,
-            )
-        ) {
-            return
-        }
-        val mimeTypes = currentEditorInfo?.let {
-            EditorInfoCompat.getContentMimeTypes(it)
-        }
+    private fun pasteImage(item: PanelItem, event: PasteEvent) {
+        if (!isTargetStillValid(event.target)) return
+        val mimeTypes = event.target?.contentMimeTypes?.toTypedArray()
+            ?: currentEditorInfo?.let {
+                EditorInfoCompat.getContentMimeTypes(it)
+            }
         when (ImageInsert.decide(mimeTypes)) {
             ImageInsert.Decision.COMMIT_CONTENT -> {
-                serviceScope.launch {
-                    val uri = downloadImageToCache(item)
+                val generation = inputGeneration
+                launchPaste {
+                    val uri = downloadImageToCache(item, event.macId)
                     if (uri == null) {
                         panelViewModel.showMessage(PanelMessage.IMAGE_ERROR)
-                        return@launch
+                        return@launchPaste
+                    }
+                    // Revalida após o download: mesmo campo, sem senha.
+                    if (generation != inputGeneration ||
+                        !isTargetStillValid(event.target)
+                    ) {
+                        return@launchPaste
                     }
                     val connection = currentInputConnection
                     val editorInfo = currentEditorInfo
                     if (connection == null || editorInfo == null) {
                         panelViewModel.showImageActions(item)
-                        return@launch
+                        return@launchPaste
                     }
                     val content = InputContentInfoCompat(
                         uri,
@@ -445,13 +629,23 @@ class PainelMacInputMethodService :
         }
     }
 
-    private fun copyImageToClipboard(item: PanelItem) {
-        serviceScope.launch {
-            val uri = downloadImageToCache(item)
+    private fun copyImageToClipboard(item: PanelItem, event: PasteEvent) {
+        if (isPasswordFieldNow()) return
+        val generation = inputGeneration
+        launchPaste {
+            val uri = downloadImageToCache(item, event.macId)
             if (uri == null) {
                 panelViewModel.showMessage(PanelMessage.IMAGE_ERROR)
-                return@launch
+                return@launchPaste
             }
+            // Revalida após o download: campo não virou senha/acabou.
+            if (generation != inputGeneration || isPasswordFieldNow() ||
+                panelViewModel.state.value.passwordField
+            ) {
+                return@launchPaste
+            }
+            // Registra o próprio clipe para a captura não o regravar.
+            lastOwnClipText = uri.toString()
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE)
                 as? ClipboardManager
             clipboard?.setPrimaryClip(
@@ -465,23 +659,38 @@ class PainelMacInputMethodService :
         }
     }
 
-    private fun shareImage(item: PanelItem) {
-        serviceScope.launch {
-            val uri = downloadImageToCache(item)
+    private fun shareImage(item: PanelItem, event: PasteEvent) {
+        if (isPasswordFieldNow()) return
+        val generation = inputGeneration
+        launchPaste {
+            val uri = downloadImageToCache(item, event.macId)
             if (uri == null) {
                 panelViewModel.showMessage(PanelMessage.IMAGE_ERROR)
-                return@launch
+                return@launchPaste
+            }
+            if (generation != inputGeneration || isPasswordFieldNow() ||
+                panelViewModel.state.value.passwordField
+            ) {
+                return@launchPaste
             }
             val send = Intent(Intent.ACTION_SEND).apply {
                 type = "image/png"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                // Sem clipData, alguns destinos não recebem a concessão
+                // de leitura da URI mesmo com a flag.
+                clipData = ClipData.newUri(
+                    contentResolver,
+                    getString(R.string.ime_kind_image),
+                    uri,
+                )
             }
             val chooser = Intent.createChooser(
                 send, getString(R.string.share),
             ).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
+                clipData = send.clipData
             }
             try {
                 startActivity(chooser)
@@ -491,23 +700,29 @@ class PainelMacInputMethodService :
         }
     }
 
-    private suspend fun downloadImageToCache(item: PanelItem): Uri? {
+    private suspend fun downloadImageToCache(
+        item: PanelItem,
+        ownerMacId: String?,
+    ): Uri? {
         val macId = item.macId ?: return null
         val settings = container.settingsStore.settings.first()
-        val mac = settings.defaultMac ?: return null
+        // Baixa do Mac dono do item, não necessariamente do padrão atual.
+        val mac = settings.macById(ownerMacId) ?: return null
         val result = container.apiClient.clipboardImage(mac, macId)
         if (result !is ApiResult.Success) return null
         val directory = imageTempDir()
-        TempFileCleaner.cleanOld(directory, System.currentTimeMillis())
         val file = File(
             directory, "img_${macId}_${System.currentTimeMillis()}.png",
         )
         return try {
-            file.writeBytes(result.data)
-            // Apagar após 10 minutos (e ao encerrar o teclado, no onDestroy).
+            withContext(Dispatchers.IO) {
+                TempFileCleaner.cleanOld(directory, System.currentTimeMillis())
+                file.writeBytes(result.data)
+            }
+            // Apagar após 10 minutos (arquivo em uso pelo destino até lá).
             serviceScope.launch {
                 delay(TempFileCleaner.MAX_AGE_MS)
-                file.delete()
+                withContext(Dispatchers.IO) { file.delete() }
             }
             FileProvider.getUriForFile(
                 this, "$packageName.fileprovider", file,
@@ -516,6 +731,57 @@ class PainelMacInputMethodService :
             DiagLog.log("Imagem temporária falhou (${error.javaClass.simpleName})")
             null
         }
+    }
+}
+
+/**
+ * Miniatura com bounds + downsample por dimensão máxima E total de
+ * pixels: proporção extrema (100000x10) não decodifica inteira.
+ * OutOfMemoryError é Error, não Exception: tratado à parte.
+ */
+private fun decodeThumbnail(bytes: ByteArray): android.graphics.Bitmap? {
+    if (bytes.isEmpty() || bytes.size > 512 * 1024) return null
+    return try {
+        val bounds = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = ThumbnailSizing.sampleSize(
+                bounds.outWidth, bounds.outHeight,
+            )
+            inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+        }
+        val bitmap = BitmapFactory.decodeByteArray(
+            bytes, 0, bytes.size, options,
+        ) ?: return null
+        if (bitmap.width > ThumbnailSizing.MAX_DIMENSION * 2 ||
+            bitmap.height > ThumbnailSizing.MAX_DIMENSION * 2 ||
+            bitmap.width.toLong() * bitmap.height.toLong() >
+            ThumbnailSizing.MAX_PIXELS * 4L
+        ) {
+            bitmap.recycle()
+            null
+        } else {
+            bitmap
+        }
+    } catch (error: OutOfMemoryError) {
+        null
+    } catch (error: Exception) {
+        null
+    }
+}
+
+private fun String.dropLastCodePoint(): String {
+    if (isEmpty()) return this
+    val lastIndex = length - 1
+    return if (lastIndex > 0 && this[lastIndex].isLowSurrogate() &&
+        this[lastIndex - 1].isHighSurrogate()
+    ) {
+        substring(0, lastIndex - 1)
+    } else {
+        substring(0, lastIndex)
     }
 }
 
@@ -537,6 +803,34 @@ private fun ClipboardPanel(
     val state by viewModel.state.collectAsState()
     var showSearchKeyboard by rememberSaveable { mutableStateOf(false) }
 
+    if (!state.panelEnabled) {
+        // Barra mínima: só o aviso e trocar de teclado (sem rede/socket).
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(72.dp),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.ime_panel_disabled),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(onClick = onSwitchKeyboard) {
+                    Text(stringResource(R.string.ime_key_switch))
+                }
+            }
+        }
+        return
+    }
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -544,20 +838,6 @@ private fun ClipboardPanel(
         color = MaterialTheme.colorScheme.background,
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            if (!state.panelEnabled) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = stringResource(R.string.ime_panel_disabled),
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                }
-                return@Column
-            }
             if (state.passwordField) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
@@ -572,6 +852,7 @@ private fun ClipboardPanel(
                 }
             }
 
+            if (!state.passwordField) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -609,7 +890,9 @@ private fun ClipboardPanel(
                         viewModel.onQueryChange(state.query + key)
                     },
                     onBackspace = {
-                        viewModel.onQueryChange(state.query.dropLast(1))
+                        viewModel.onQueryChange(
+                            state.query.dropLastCodePoint(),
+                        )
                     },
                 )
             }
@@ -643,6 +926,14 @@ private fun ClipboardPanel(
                     onOpenApp = onOpenApp,
                 )
             }
+            } else {
+                // Campo de senha: lista e ações de leitura escondidas.
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                )
+            }
 
             state.message?.let { message ->
                 Surface(
@@ -673,6 +964,12 @@ private fun ClipboardPanel(
                                         R.string.ime_image_error
                                     PanelMessage.IMAGE_COPIED ->
                                         R.string.ime_image_copied
+                                    PanelMessage.HISTORY_UNREADABLE ->
+                                        R.string.ime_history_unreadable
+                                    PanelMessage.HISTORY_ERROR ->
+                                        R.string.ime_history_error
+                                    PanelMessage.PASTE_ERROR ->
+                                        R.string.ime_paste_error
                                 },
                             ),
                             modifier = Modifier.weight(1f),
@@ -692,11 +989,14 @@ private fun ClipboardPanel(
                 onSwitchKeyboard = onSwitchKeyboard,
                 onImport = onImport,
                 onClearAll = { viewModel.requestClearAll() },
+                showReadActions = !state.passwordField,
             )
         }
     }
 
-    PanelDialogs(state = state, viewModel = viewModel)
+    if (!state.passwordField) {
+        PanelDialogs(state = state, viewModel = viewModel)
+    }
 }
 
 @Composable
@@ -803,6 +1103,9 @@ private fun PanelList(
         PanelEmptyMessage(
             text = stringResource(
                 when {
+                    state.historyUnreadable &&
+                        state.tab != ClipboardTab.MAC ->
+                        R.string.ime_history_unreadable
                     searching -> R.string.ime_search_empty
                     state.tab == ClipboardTab.MAC -> R.string.ime_mac_empty
                     state.tab == ClipboardTab.PHONE -> R.string.ime_phone_empty
@@ -857,7 +1160,7 @@ private fun ItemList(
         items(items, key = { it.key }) { item ->
             PanelItemRow(
                 item = item,
-                thumbnail = item.macId?.let { state.thumbnails[it] },
+                thumbnail = state.thumbnailFor(item),
                 loading = state.loadingItemKey == item.key,
                 onTap = { viewModel.onItemTap(item) },
                 onLongPress = { viewModel.onItemLongPress(item) },
@@ -888,14 +1191,20 @@ private fun PanelItemRow(
     )
     val description = stringResource(
         R.string.ime_item_accessibility,
-        kindLabel,
+        if (item.isImage) {
+            kindLabel
+        } else {
+            "$kindLabel: ${item.preview.take(80)}"
+        },
         listOfNotNull(item.sourceApp, relative).joinToString(", "),
     )
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(onClick = onTap, onLongClick = onLongPress)
-            .semantics { contentDescription = description },
+            .semantics(mergeDescendants = true) {
+                contentDescription = description
+            },
     ) {
         Row(
             modifier = Modifier.padding(12.dp),
@@ -904,9 +1213,7 @@ private fun PanelItemRow(
         ) {
             if (item.isImage) {
                 val bitmap = remember(thumbnail) {
-                    thumbnail?.let {
-                        BitmapFactory.decodeByteArray(it, 0, it.size)
-                    }
+                    thumbnail?.let { decodeThumbnail(it) }
                 }
                 if (bitmap != null) {
                     Image(
@@ -985,6 +1292,7 @@ private fun BottomBar(
     onSwitchKeyboard: () -> Unit,
     onImport: () -> Unit,
     onClearAll: () -> Unit,
+    showReadActions: Boolean = true,
 ) {
     var backspaceRepeating by remember { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(backspaceRepeating) {
@@ -1019,8 +1327,10 @@ private fun BottomBar(
         OutlinedButton(onClick = onEnter, modifier = Modifier.weight(1.2f)) {
             Text(stringResource(R.string.ime_key_enter))
         }
-        OutlinedButton(onClick = onImport, modifier = Modifier.weight(1.2f)) {
-            Text("📥 " + stringResource(R.string.ime_import))
+        if (showReadActions) {
+            OutlinedButton(onClick = onImport, modifier = Modifier.weight(1.2f)) {
+                Text("📥 " + stringResource(R.string.ime_import))
+            }
         }
         OutlinedButton(
             onClick = onSwitchKeyboard,
@@ -1034,8 +1344,10 @@ private fun BottomBar(
                 },
             )
         }
-        TextButton(onClick = onClearAll) {
-            Text(stringResource(R.string.ime_clear_all))
+        if (showReadActions) {
+            TextButton(onClick = onClearAll) {
+                Text(stringResource(R.string.ime_clear_all))
+            }
         }
     }
 }
@@ -1050,8 +1362,11 @@ private fun RepeatButton(
 ) {
     Surface(
         modifier = modifier
-            .height(40.dp)
-            .semantics { contentDescription = description },
+            .height(48.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = description
+                role = Role.Button
+            },
         shape = MaterialTheme.shapes.small,
         border = androidx.compose.foundation.BorderStroke(
             1.dp, MaterialTheme.colorScheme.outline,
@@ -1113,7 +1428,14 @@ private fun SearchKeyboard(
                         contentPadding = androidx.compose.foundation.layout
                             .PaddingValues(horizontal = 2.dp, vertical = 6.dp),
                     ) {
-                        Text("⌫")
+                        val backspaceDescription =
+                            stringResource(R.string.ime_key_backspace)
+                        Text(
+                            text = "⌫",
+                            modifier = Modifier.semantics {
+                                contentDescription = backspaceDescription
+                            },
+                        )
                     }
                 }
             }
@@ -1176,7 +1498,9 @@ private fun PanelDialogs(
                 Text(
                     text = state.viewFullText
                         ?: stringResource(R.string.ime_full_text_error),
-                    modifier = Modifier.height(200.dp),
+                    modifier = Modifier
+                        .height(200.dp)
+                        .verticalScroll(rememberScrollState()),
                 )
             },
             confirmButton = {
@@ -1216,13 +1540,16 @@ private fun PanelDialogs(
             text = {
                 Text(
                     stringResource(
-                        when (state.tab) {
-                            ClipboardTab.MAC ->
+                        when {
+                            state.historyUnreadable &&
+                                state.confirmClearTab != ClipboardTab.MAC ->
+                                R.string.ime_clear_unreadable_message
+                            state.confirmClearTab == ClipboardTab.MAC ->
                                 R.string.ime_clear_all_message_mac
-                            ClipboardTab.PHONE ->
-                                R.string.ime_clear_all_message_phone
-                            ClipboardTab.PINNED ->
+                            state.confirmClearTab == ClipboardTab.PINNED ->
                                 R.string.ime_clear_all_message_pinned
+                            else ->
+                                R.string.ime_clear_all_message_phone
                         },
                     ),
                 )

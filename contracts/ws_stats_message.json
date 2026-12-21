@@ -5,7 +5,14 @@
     "cpu": {
       "percent": 23.4,
       "per_core": [
-        30.1
+        30.1,
+        12.0,
+        45.5,
+        8.0,
+        20.0,
+        18.2,
+        25.0,
+        28.9
       ],
       "load_avg": [
         2.1,
@@ -13,6 +20,46 @@
         1.5
       ],
       "freq_mhz": null
+    },
+    "memory": {
+      "total": 17179869184,
+      "used": 10737418240,
+      "available": 6442450944,
+      "percent": 62.5,
+      "swap_total": 2147483648,
+      "swap_used": 536870912,
+      "swap_percent": 25.0
+    },
+    "disks": [
+      {
+        "mount": "/System/Volumes/Data",
+        "label": "Macintosh HD",
+        "total": 493921239040,
+        "used": 413390815232,
+        "free": 51539607552,
+        "percent": 88.9,
+        "primary": true
+      }
+    ],
+    "network": {
+      "bytes_sent": 123456789,
+      "bytes_recv": 987654321,
+      "upload_bps": 12345.0,
+      "download_bps": 543210.0
+    },
+    "battery": null,
+    "temperature": null,
+    "uptime_seconds": 345600,
+    "aggregate": {
+      "seconds": 2.0,
+      "samples": 2,
+      "cpu_avg": 20.1,
+      "cpu_max": 23.4,
+      "mem_max": 62.5,
+      "net_up_avg_bps": 12000.0,
+      "net_down_avg_bps": 500000.0,
+      "net_up_max_bps": 12345.0,
+      "net_down_max_bps": 543210.0
     }
   }
 }

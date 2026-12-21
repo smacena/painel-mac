@@ -12,26 +12,126 @@ autenticado; sem token grava um arquivo de pedido em ``~/.painel-mac`` (pasta
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import logging.handlers
 import os
 import platform
+import re
+import shutil
+import signal
 import socket
 import ssl
 import subprocess
 import sys
+import tempfile
+import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 from . import __version__
-from .config import config_path, ensure_home, home_dir, load_config, save_config
+from .config import Config, config_path, ensure_home, home_dir, load_config, modify_config
 from .devices import DeviceStore, PairingManager
 from .pairing import local_ip, print_pairing
 from .server import CLEAR_REQUEST_FILE, create_app
 
 logger = logging.getLogger("painelmac")
+
+# Parâmetro nome=valor (ou nome%3dvalor): o nome pode vir percent-encoded
+# (%74oken, access%5Ftoken) porque o Starlette decodifica a query antes de
+# autenticar — uma regex só sobre o texto cru deixava o token em claro no
+# log do uvicorn. O nome é decodificado (repetido, p/ dupla codificação)
+# antes de decidir se é sensível; nomes não sensíveis (interval_ms) ficam.
+_QUERY_PARAM_RE = re.compile(
+    r"(?<![A-Za-z0-9_])((?:(?!%3d)[^\s&?#;\"'=<>]){1,128}?)(=|%3d|:\s*)([^\s&;\"'<>]+)",
+    re.IGNORECASE,
+)
+_BEARER_LOG_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}")
+_USERINFO_LOG_RE = re.compile(r"(://[^/\s:@\"']{1,128}:)[^/\s@\"']+(@)")
+_SENSITIVE_NAME_PARTS = ("token", "secret", "password", "passwd", "apikey")
+_SENSITIVE_NAMES = {"code", "auth", "authorization", "api_key", "api-key"}
+
+
+def _is_sensitive_param_name(raw_name: str) -> bool:
+    from urllib.parse import unquote_plus
+
+    name = raw_name
+    for _ in range(3):  # decodifica até estabilizar (dupla codificação)
+        decoded = unquote_plus(name)
+        if decoded == name:
+            break
+        name = decoded
+    normalized = name.strip().lower()
+    if normalized in _SENSITIVE_NAMES:
+        return True
+    compact = normalized.replace("_", "").replace("-", "")
+    return any(part in compact for part in _SENSITIVE_NAME_PARTS)
+
+
+def mask_sensitive(text: str) -> str:
+    """Mascara token/código/senha em query string e Bearer em texto de log.
+
+    Cobre percent-encoding no nome e no separador (``%74oken=``,
+    ``token%3d``, ``%74oken%3D``, ``access%5Ftoken=``): o valor é trocado
+    por ``***`` mantendo nome e separador como vieram.
+    """
+
+    def _replace(match: re.Match[str]) -> str:
+        if _is_sensitive_param_name(match.group(1)):
+            return f"{match.group(1)}{match.group(2)}***"
+        return match.group(0)
+
+    masked = _QUERY_PARAM_RE.sub(_replace, text)
+    masked = _USERINFO_LOG_RE.sub(r"\1***\2", masked)
+    return _BEARER_LOG_RE.sub("Bearer ***", masked)
+
+
+class SensitiveQueryFilter(logging.Filter):
+    """Filtro que mascara segredos em qualquer registro de log.
+
+    Crítico para o uvicorn: ``access_log=False`` desliga o access log HTTP,
+    mas o ``uvicorn.error`` ainda loga ``WebSocket /api/v1/ws/stats?token=…
+    [accepted]`` em stderr — sem este filtro o token vazava em claro.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            record.msg = mask_sensitive(record.msg)
+        if record.args:
+            if isinstance(record.args, dict):
+                record.args = {
+                    key: mask_sensitive(value) if isinstance(value, str) else value
+                    for key, value in record.args.items()
+                }
+            else:
+                record.args = tuple(
+                    mask_sensitive(arg) if isinstance(arg, str) else arg
+                    for arg in record.args
+                )
+        return True
+
+
+class PrivateRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    """Rotação que nasce 0600 (o padrão nasce 0644 conforme o umask)."""
+
+    def _open(self):  # type: ignore[override]
+        fd = os.open(
+            self.baseFilename,
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+            0o600,
+        )
+        with contextlib.suppress(OSError):
+            os.fchmod(fd, 0o600)
+        return os.fdopen(fd, self.mode, encoding=self.encoding, errors=self.errors)
+
+    def doRollover(self) -> None:  # noqa: N802 - nome da stdlib
+        super().doRollover()
+        for index in range(1, self.backupCount + 1):
+            with contextlib.suppress(OSError):
+                os.chmod(f"{self.baseFilename}.{index}", 0o600)
 
 
 def log_file_path() -> Path:
@@ -41,19 +141,40 @@ def log_file_path() -> Path:
 
 
 def setup_logging() -> Path:
-    """Log em arquivo com rotação (5 x 1 MB) e no terminal."""
+    """Log em arquivo com rotação (5 x 1 MB) e no terminal.
+
+    Diretório 0700 e arquivo 0600. Com ``PAINELMAC_NO_CONSOLE_LOG=1``
+    (uso no launchd, que já redireciona a saída) não duplica no console.
+    """
     path = log_file_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(path.parent, 0o700)
+    if not path.exists():
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+        os.close(fd)
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o600)
+    for index in range(1, 6):  # rotações antigas também fechadas
+        with contextlib.suppress(OSError):
+            os.chmod(f"{path}.{index}", 0o600)
     formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
     root = logging.getLogger()
     root.setLevel(logging.INFO)
-    file_handler = logging.handlers.RotatingFileHandler(
+    for handler in root.handlers:
+        handler.close()
+    file_handler = PrivateRotatingFileHandler(
         path, maxBytes=1024 * 1024, backupCount=5, encoding="utf-8"
     )
     file_handler.setFormatter(formatter)
-    console = logging.StreamHandler()
-    console.setFormatter(formatter)
-    root.handlers = [file_handler, console]
+    file_handler.addFilter(SensitiveQueryFilter())
+    handlers: list[logging.Handler] = [file_handler]
+    if os.environ.get("PAINELMAC_NO_CONSOLE_LOG", "").strip() not in {"1", "true", "sim"}:
+        console = logging.StreamHandler()
+        console.setFormatter(formatter)
+        console.addFilter(SensitiveQueryFilter())
+        handlers.append(console)
+    root.handlers = handlers
     return path
 
 
@@ -64,6 +185,9 @@ def _restart_hint() -> None:
     print("   gui/$(id -u) é o domínio do seu usuário; o último trecho é o rótulo.)")
 
 
+_HTTP_JSON_MAX_BYTES = 64 * 1024
+
+
 def _http_json(url: str, token: str | None = None, method: str = "GET") -> dict | None:
     request = urllib.request.Request(url, method=method)
     if token:
@@ -71,9 +195,12 @@ def _http_json(url: str, token: str | None = None, method: str = "GET") -> dict 
     context = ssl._create_unverified_context() if url.startswith("https") else None
     try:
         with urllib.request.urlopen(request, timeout=3, context=context) as response:
-            body = response.read()
-            return json.loads(body) if body else {}
-    except (urllib.error.URLError, OSError, ValueError):
+            body = response.read(_HTTP_JSON_MAX_BYTES + 1)
+            if len(body) > _HTTP_JSON_MAX_BYTES:
+                return None
+            parsed = json.loads(body) if body else {}
+            return parsed if isinstance(parsed, dict) else None
+    except (urllib.error.URLError, OSError, ValueError, RecursionError):
         return None
 
 
@@ -82,58 +209,294 @@ def _base_url(port: int, tls_enabled: bool) -> str:
     return f"{scheme}://127.0.0.1:{port}"
 
 
+def prepare_demo_env() -> Path:
+    """Isola o modo demonstração: home temporário próprio.
+
+    Dispositivos, configuração e clipboard reais não são tocados; o
+    diretório temporário é apagado ao sair do processo.
+    """
+    import atexit
+
+    demo_home = Path(tempfile.mkdtemp(prefix="painelmac-demo-"))
+    os.environ["PAINELMAC_HOME"] = str(demo_home)
+    os.environ["PAINELMAC_NO_MDNS"] = "1"
+    atexit.register(shutil.rmtree, demo_home, ignore_errors=True)
+    return demo_home
+
+
+def uvicorn_log_config() -> dict:
+    """log_config do uvicorn com máscara de segredos em todos os handlers.
+
+    ``access_log=False`` NÃO basta: o logger ``uvicorn.error`` registra a
+    conexão WebSocket com a query inteira (``?token=… [accepted]``). O
+    filtro mascara token/código/senha mantendo o restante do log útil.
+    """
+    return {
+        "version": 1,
+        "disable_existing_loggers": False,
+        "filters": {
+            "mask_sensitive": {"()": "painelmac.__main__.SensitiveQueryFilter"},
+        },
+        "formatters": {
+            "default": {
+                "format": "%(levelprefix)s %(message)s",
+                "()": "uvicorn.logging.DefaultFormatter",
+            },
+            "access": {
+                "format": '%(levelprefix)s %(client_addr)s - "%(request_line)s" '
+                          "%(status_code)s",
+                "()": "uvicorn.logging.AccessFormatter",
+            },
+        },
+        "handlers": {
+            "default": {
+                "formatter": "default",
+                "class": "logging.StreamHandler",
+                "stream": "ext://sys.stderr",
+                "filters": ["mask_sensitive"],
+            },
+            "access": {
+                "formatter": "access",
+                "class": "logging.StreamHandler",
+                "stream": "ext://sys.stdout",
+                "filters": ["mask_sensitive"],
+            },
+        },
+        "loggers": {
+            "uvicorn": {"handlers": ["default"], "level": "INFO", "propagate": False},
+            "uvicorn.error": {"level": "INFO"},
+            "uvicorn.access": {
+                "handlers": ["access"], "level": "INFO", "propagate": False,
+            },
+        },
+    }
+
+
+def uvicorn_kwargs(config: Config) -> dict:
+    """Opções do uvicorn.
+
+    ``access_log=False`` + ``log_config`` com máscara são críticos: o token
+    vai na query do WebSocket e tanto o access log quanto o log de conexão
+    do ``uvicorn.error`` o gravariam em claro. ``proxy_headers=False``
+    impede forjar o IP do cliente (rate limit) via X-Forwarded-For.
+    """
+    kwargs: dict = {
+        "host": "0.0.0.0",
+        "port": config.port,
+        "log_level": "info",
+        "access_log": False,
+        "log_config": uvicorn_log_config(),
+        "proxy_headers": False,
+        "ws_max_size": 64 * 1024,
+        "server_header": False,
+        # Slowloris/encerramento: teto de conexões simultâneas e prazo
+        # para o shutdown gracioso não ficar refém de corpo parcial.
+        # WebSockets de longa duração CONTAM no limit_concurrency, mas o
+        # app já limita a 5 clientes WS no total (3 por dispositivo) e o
+        # uso normal é poucos aparelhos: 64 deixa folga ampla para HTTP
+        # sem permitir centenas de conexões seguradas.
+        "limit_concurrency": 64,
+        "timeout_graceful_shutdown": 5,
+    }
+    if config.tls.enabled:
+        from . import tls
+
+        kwargs["ssl_certfile"] = str(tls.cert_path())
+        kwargs["ssl_keyfile"] = str(tls.key_path())
+        kwargs["ssl_version"] = ssl.PROTOCOL_TLS_SERVER
+    return kwargs
+
+
+# ------------------------------------------------------- processo pai (app)
+def parse_parent_pid(raw: str | None) -> int | None:
+    """PID do app pai (``PAINELMAC_PARENT_PID``); ``None`` se ausente/inválido."""
+    if raw is None or not raw.strip():
+        return None
+    try:
+        pid = int(raw.strip())
+    except ValueError:
+        return None
+    # PID 1 (launchd/init) e o próprio processo nunca são "o pai" a vigiar:
+    # vigiá-los ou mataria o agente à toa ou nunca dispararia.
+    if pid <= 1 or pid == os.getpid():
+        return None
+    return pid
+
+
+def parent_is_gone(
+    parent_pid: int,
+    *,
+    getppid: object = os.getppid,
+    kill: object = os.kill,
+    own_pid: int | None = None,
+    initial_ppid: int | None = None,
+) -> bool:
+    """True se o pai sumiu ou o agente foi reparentado.
+
+    Reparentado = ``getppid`` mudou desde a subida (``initial_ppid``;
+    sem ele, diferente do PID do pai) — conta mesmo se o PID antigo
+    parecer vivo, pois pode ser reuso de PID. Guardar o ppid inicial
+    também cobre lançamento via wrapper (ppid != PID do app desde o
+    início não é reparentamento). Erro ambíguo do ``kill(pid, 0)``
+    (permissão etc.) NÃO mata o agente.
+    """
+    if parent_pid <= 1 or parent_pid == (os.getpid() if own_pid is None else own_pid):
+        return False
+    expected_ppid = parent_pid if initial_ppid is None else initial_ppid
+    if getppid() != expected_ppid:  # type: ignore[operator]
+        return True
+    try:
+        kill(parent_pid, 0)  # type: ignore[operator]
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def start_parent_watchdog(
+    parent_pid: int | None = None,
+    *,
+    interval_seconds: float = 2.0,
+    on_gone: object = None,
+    getppid: object = os.getppid,
+    kill: object = os.kill,
+) -> threading.Thread | None:
+    """Thread daemon: se o app pai sumir, encerra o agente graciosamente.
+
+    Só atua com ``PAINELMAC_PARENT_PID`` válida (app Swift embutido);
+    sem a variável (launchd/CLI) devolve ``None`` e nada muda. O
+    encerramento padrão é SIGTERM no próprio processo — o uvicorn trata
+    e o lifespan fecha WebSockets/coletor (com timeout de shutdown).
+    """
+    pid = parse_parent_pid(os.environ.get("PAINELMAC_PARENT_PID")) \
+        if parent_pid is None else parent_pid
+    if pid is None or pid <= 1 or pid == os.getpid():
+        if os.environ.get("PAINELMAC_PARENT_PID"):
+            logger.warning(
+                "PAINELMAC_PARENT_PID inválida; vigia do processo pai desligada."
+            )
+        return None
+
+    def _default_on_gone() -> None:
+        logger.info("Processo pai (%d) sumiu; encerrando o agente.", pid)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    callback = on_gone if on_gone is not None else _default_on_gone
+    initial_ppid = getppid()  # type: ignore[operator]
+
+    def _watch() -> None:
+        while True:
+            time.sleep(interval_seconds)
+            if parent_is_gone(
+                pid, getppid=getppid, kill=kill, initial_ppid=initial_ppid
+            ):
+                callback()  # type: ignore[operator]
+                return
+
+    thread = threading.Thread(
+        target=_watch, name="painelmac-parent-watchdog", daemon=True
+    )
+    thread.start()
+    return thread
+
+
+# Código da demonstração: TTL longo porque ele é impresso uma vez, na
+# subida, e precisa durar a sessão de teste (home temporário isolado).
+DEMO_PAIRING_TTL_SECONDS = 12 * 3600.0
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     import uvicorn
 
+    if args.port is not None and not 1 <= args.port <= 65535:
+        print(f"Porta inválida: {args.port} (use 1-65535).", file=sys.stderr)
+        return 2
+    demo_home = prepare_demo_env() if args.demo else None
     setup_logging()
     config = load_config()
-    if args.port:
+    if args.demo:
+        # Demonstração nunca lê o clipboard real nem usa TLS/dispositivos.
+        config.clipboard.enabled = False
+        config.clipboard.images.enabled = False
+        config.tls.enabled = False
+        if args.port:
+            config.port = args.port
+    elif args.port:
         # Persiste para pair/status/clipboard (outro processo) usarem a
-        # mesma porta deste agente.
-        config.port = args.port
-        save_config(config)
+        # mesma porta deste agente, relendo dentro da trava.
+        config = modify_config(lambda cfg: setattr(cfg, "port", args.port))
     collector = None
     if args.demo:
         from .demo import DemoCollector
 
         collector = DemoCollector(seed=args.demo_seed)
-        print(f"Modo demonstração ligado (seed {args.demo_seed}): dados fictícios.")
-    app = create_app(config=config, collector=collector)
+        print(f"Modo demonstração ligado (seed {args.demo_seed}): dados fictícios,")
+        print("home temporário isolado e área de transferência desligada.")
+    app = create_app(
+        config=config, collector=collector,
+        enable_mdns=False if args.demo else None,
+        demo=bool(args.demo),
+    )
     scheme = "https" if config.tls.enabled else "http"
     print(f"Painel Mac {__version__} em {scheme}://{local_ip()}:{config.port}/")
-    print("Para parear um aparelho, rode em outro terminal: painelmac pair")
+    if args.demo:
+        # A demo tem home temporário próprio: `painelmac pair` em outro
+        # terminal gravaria no home REAL e o POST /pair daria 401. O
+        # código da demo nasce aqui, no home temporário, e é impresso
+        # na subida (uso único; reinicie a demo para um código novo).
+        print(f"Home temporário da demonstração: {demo_home}")
+        print("Para parear com a demonstração, use o código abaixo")
+        print("(NÃO rode 'painelmac pair': ele vale para o agente real).")
+        demo_code, _expires = PairingManager().create_code(
+            ttl_seconds=DEMO_PAIRING_TTL_SECONDS
+        )
+        print_pairing(
+            demo_code, config.port, config.machine_name,
+            validity_label="enquanto a demonstração rodar (até 12 horas)",
+        )
+    else:
+        print("Para parear um aparelho, rode em outro terminal: painelmac pair")
     logger.info("Agente iniciado na porta %d (demo=%s).", config.port, bool(args.demo))
-    kwargs: dict = {
-        "host": "0.0.0.0",
-        "port": config.port,
-        "log_level": "info",
-    }
     if config.tls.enabled:
         from . import tls
 
         fingerprint = tls.ensure_certificate()
         print(f"HTTPS ligado. Fingerprint do certificado (SHA-256): {fingerprint}")
-        kwargs["ssl_certfile"] = str(tls.cert_path())
-        kwargs["ssl_keyfile"] = str(tls.key_path())
-        kwargs["ssl_version"] = ssl.PROTOCOL_TLS_SERVER
+    # App embutido (Swift) passa o próprio PID: se ele sumir, o agente
+    # encerra graciosamente em vez de ficar órfão segurando a porta.
+    start_parent_watchdog()
     # uvicorn trata SIGINT/SIGTERM e o lifespan fecha WebSockets e o coletor.
-    uvicorn.run(app, **kwargs)
+    uvicorn.run(app, **uvicorn_kwargs(config))
     return 0
 
 
 def cmd_pair(_args: argparse.Namespace) -> int:
     config = load_config()
-    code, _expires = PairingManager().create_code()
     fingerprint = None
     if config.tls.enabled:
+        # Valida/gera o certificado ANTES de criar o código: código de
+        # pareamento não pode nascer (e expirar) se o TLS estiver quebrado.
         from . import tls
 
-        fingerprint = tls.ensure_certificate()
+        try:
+            fingerprint = tls.ensure_certificate()
+        except Exception as exc:
+            print(f"Erro de TLS, código não criado: {exc}", file=sys.stderr)
+            return 1
+    code, _expires = PairingManager().create_code()
     print_pairing(code, config.port, config.machine_name, fingerprint)
     return 0
 
 
 def cmd_devices(args: argparse.Namespace) -> int:
+    if args.all and args.action != "revoke":
+        print("Uso: painelmac devices revoke --all", file=sys.stderr)
+        return 2
+    if args.all and args.device_id:
+        print("Uso: painelmac devices revoke <device_id>  (ou --all, não os dois)",
+              file=sys.stderr)
+        return 2
     store = DeviceStore()
     if args.action == "revoke":
         if args.all:
@@ -168,22 +531,19 @@ def cmd_clipboard(args: argparse.Namespace) -> int:
     config = load_config()
     if args.action == "images":
         if args.images_action == "on":
-            config.clipboard.images.enabled = True
-            save_config(config)
+            modify_config(lambda cfg: setattr(cfg.clipboard.images, "enabled", True))
             print("Imagens da área de transferência LIGADAS.")
             print("Aviso: capturas de tela costumam ser ainda mais sensíveis que texto.")
             print("Elas ficam só na memória do agente e trafegam na rede local")
             print("para quem tiver um token de dispositivo válido.")
             _restart_hint()
             return 0
-        config.clipboard.images.enabled = False
-        save_config(config)
+        modify_config(lambda cfg: setattr(cfg.clipboard.images, "enabled", False))
         print("Imagens da área de transferência DESLIGADAS (as guardadas são apagadas).")
         _restart_hint()
         return 0
     if args.action == "on":
-        config.clipboard.enabled = True
-        save_config(config)
+        modify_config(lambda cfg: setattr(cfg.clipboard, "enabled", True))
         print("Histórico da área de transferência LIGADO.")
         print("Aviso: o conteúdo copiado no Mac (inclusive senhas copiadas à mão)")
         print("passará a ficar acessível, na rede local e sem criptografia, para")
@@ -192,8 +552,7 @@ def cmd_clipboard(args: argparse.Namespace) -> int:
         _restart_hint()
         return 0
     if args.action == "off":
-        config.clipboard.enabled = False
-        save_config(config)
+        modify_config(lambda cfg: setattr(cfg.clipboard, "enabled", False))
         print("Histórico da área de transferência DESLIGADO e apagado da memória.")
         _restart_hint()
         return 0
@@ -231,16 +590,14 @@ def cmd_tls(args: argparse.Namespace) -> int:
     config = load_config()
     if args.action == "on":
         fingerprint = tls.ensure_certificate()
-        config.tls.enabled = True
-        save_config(config)
+        modify_config(lambda cfg: setattr(cfg.tls, "enabled", True))
         print("HTTPS LIGADO (o agente deixa de atender HTTP simples na mesma porta).")
         print(f"Fingerprint do certificado (SHA-256): {fingerprint}")
         print("O navegador mostrará o aviso de certificado autoassinado uma vez.")
         _restart_hint()
         return 0
     if args.action == "off":
-        config.tls.enabled = False
-        save_config(config)
+        modify_config(lambda cfg: setattr(cfg.tls, "enabled", False))
         print("HTTPS DESLIGADO (volta o HTTP simples na rede local).")
         _restart_hint()
         return 0
@@ -316,6 +673,16 @@ def cmd_diagnose(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _valid_port(value: str) -> int:
+    try:
+        port = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"porta inválida: {value!r}") from None
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError(f"porta fora do intervalo 1-65535: {port}")
+    return port
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="painelmac",
@@ -327,7 +694,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--demo", action="store_true", help="dados fictícios, sem ler o Mac")
     run.add_argument("--demo-seed", type=int, default=42,
                      help="seed do modo demonstração (sequência repetível)")
-    run.add_argument("--port", type=int, default=None, help="porta (padrão: a da configuração)")
+    run.add_argument("--port", type=_valid_port, default=None,
+                     help="porta 1-65535 (padrão: a da configuração)")
     run.set_defaults(func=cmd_run)
 
     pair = sub.add_parser("pair", help="mostra código de pareamento (5 min, uso único) e QR")
