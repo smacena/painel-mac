@@ -28,7 +28,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.invokeOnCancellation
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -429,7 +428,9 @@ class ApiClient {
             clientAcquired = true
             val call = client.newCall(requestBuilder.build())
             val cancelHandle = currentCoroutineContext()[Job]
-                ?.invokeOnCancellation { call.cancel() }
+                ?.invokeOnCompletion { cause ->
+                    if (cause is CancellationException) call.cancel()
+                }
             try {
                 withContext(Dispatchers.IO) {
                     executeCancellable(call).use { response ->
@@ -489,7 +490,9 @@ class ApiClient {
             clientAcquired = true
             val call = client.newCall(request)
             val cancelHandle = currentCoroutineContext()[Job]
-                ?.invokeOnCancellation { call.cancel() }
+                ?.invokeOnCompletion { cause ->
+                    if (cause is CancellationException) call.cancel()
+                }
             try {
                 withContext(Dispatchers.IO) {
                     executeCancellable(call).use { response ->

@@ -582,13 +582,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Ações
 
     @objc private func showPairingCode() {
-        showPairingCode(regenerated: false)
+        presentPairingCode(regenerated: false)
     }
 
     /// O alerta é modal e o código vale 5 minutos: se a janela ficar
     /// aberta até o código quase expirar, ao fechar gera um novo em
     /// vez de deixar o usuário digitando código morto no tablet.
-    private func showPairingCode(regenerated: Bool) {
+    private func presentPairingCode(regenerated: Bool) {
         let generatedAt = Date()
         runAgentCLI(["pair"]) { [weak self] output, status in
             guard let self else { return }
@@ -641,7 +641,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // está expirando. Gera outro na hora (fechar rápido o novo
             // alerta encerra o ciclo).
             if Date().timeIntervalSince(generatedAt) >= 240 {
-                self.showPairingCode(regenerated: true)
+                self.presentPairingCode(regenerated: true)
             }
         }
     }
