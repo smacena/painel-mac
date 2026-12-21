@@ -23,7 +23,7 @@ class KeystoreCrypto(private val alias: String) : TextCipher {
      * chama trata como erro de escrita, nunca como sucesso.
      */
     override fun encrypt(plainText: String): String {
-        try {
+        return try {
             // Só o acesso/criação da chave é serializado; o Cipher é local.
             val key = synchronized(KEY_LOCK) { getOrCreateKeyLocked() }
             val cipher = Cipher.getInstance(TRANSFORMATION)

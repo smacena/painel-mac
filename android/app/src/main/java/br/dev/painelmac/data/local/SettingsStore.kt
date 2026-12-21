@@ -2,7 +2,7 @@ package br.dev.painelmac.data.local
 
 import android.content.Context
 import androidx.datastore.core.DataStore
-import androidx.datastore.core.ReplaceFileCorruptionHandler
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -134,12 +134,6 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
         SettingsCorruption.quarantine()
         emptyPreferences()
     },
-    produceFile = { context ->
-        SettingsCorruption.onContextReady(context)
-        File(
-            context.filesDir, "datastore/painelmac_settings.preferences_pb",
-        )
-    },
 )
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
@@ -236,6 +230,12 @@ class SettingsStore(
     private val context: Context,
     private val tokenCipher: KeystoreCrypto,
 ) {
+    init {
+        // Antes de qualquer leitura do DataStore: marcador de corrupção de
+        // processo anterior volta como aviso pendente.
+        SettingsCorruption.onContextReady(context)
+    }
+
     private object Keys {
         val macsJson = stringPreferencesKey("macs_json")
         val macsJsonBackup = stringPreferencesKey("macs_json_backup")

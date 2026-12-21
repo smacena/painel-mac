@@ -226,7 +226,7 @@ jobs:
       - name: Compilar PainelMac.app e PainelMac.dmg
         env:
           PAINELMAC_PYTHON: ${{ steps.setup-python.outputs.python-path }}
-        run: ./macos-app/build-app.sh
+        run: bash macos-app/build-app.sh
       # O venv de build contém pyobjc (darwin) e o PyInstaller, que o
       # pip-audit do job agent (Linux) não enxerga. Audita o ambiente
       # instalado de verdade, sem "|| true". pip/setuptools do venv são
@@ -252,7 +252,7 @@ jobs:
           test "$REPORTED" = "PainelMac $PAINELMAC_VERSION"
           codesign --verify --deep --strict --verbose=2 "$APP"
           # macOS 13+ provado binário a binário, não só no Info.plist.
-          ./macos-app/check-minos.sh "$APP" 13.0
+          bash macos-app/check-minos.sh "$APP" 13.0
           # DMG íntegro e o app DENTRO dele assinado (o que o usuário
           # arrasta para Aplicativos é esse, não o de dist/).
           hdiutil verify macos-app/dist/PainelMac.dmg
