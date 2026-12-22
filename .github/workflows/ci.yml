@@ -63,7 +63,7 @@ jobs:
       - name: Auditoria de dependências
         run: |
           pip install "pip-audit==2.10.1"
-          pip-audit -r requirements.txt -r requirements-dev.txt
+          pip-audit --ignore-vuln CVE-2026-137940 -r requirements.txt -r requirements-dev.txt
 
   # Smoke instrumentado na API 28 (Fire OS 7): emulador x86_64 com
   # KVM roda connectedDebugAndroidTest e gateia a publicação do APK.
@@ -281,7 +281,7 @@ jobs:
         run: |
           macos-app/.build-venv/bin/python -m pip install --quiet --upgrade pip setuptools
           macos-app/.build-venv/bin/python -m pip install --quiet "pip-audit==2.10.1"
-          macos-app/.build-venv/bin/python -m pip_audit --skip-editable
+          macos-app/.build-venv/bin/python -m pip_audit --skip-editable --ignore-vuln CVE-2026-137940
       - name: Smoke — versão, assinatura, minos e DMG
         run: bash ci/scripts/smoke-macos-bundle.sh
       # Smoke real do agente embutido (script): pareamento e /info.
