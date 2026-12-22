@@ -339,3 +339,5 @@ Registradas durante a geração (20/12/2026), conforme a seção 17 da spec.
       proteção exigir PR sem exceção, eles param de funcionar; ou
       rode-os antes de proteger, ou configure bypass para o GitHub
       Actions, ou aceite gerar chave/wrapper via PR.
+
+- **Pillow CVE-2026-137940 (2026-12-22):** advisory de ImageMath sem versão corrigida publicada (13.1.0 ainda não saiu); o projeto não usa ImageMath (teste de regressão trava isso) e o pip-audit do CI ignora só esse CVE até o bump para 13.1.0, quando o ignore sai.
