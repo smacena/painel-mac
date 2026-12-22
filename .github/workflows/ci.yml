@@ -5,6 +5,9 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  # Manual: republicar da main (latest) ou de tag v* sem commit novo.
+  # Em branch comum o dispatch só testa, não publica.
+  workflow_dispatch:
 
 # Mínimo por padrão; só os jobs que publicam a release recebem escrita.
 permissions:
@@ -24,95 +27,103 @@ jobs:
       run:
         working-directory: agent
     steps:
-      # persist-credentials: false em TODOS os jobs: o token não fica
-      # gravado no .git/config, então código vindo de PR não consegue
-      # lê-lo do checkout. O GITHUB_TOKEN também não vai para o ambiente
-      # dos passos por padrão — só aparece onde é citado explicitamente
-      # (nos passos de release, que só rodam em push).
+      # persist-credentials: false em todos os jobs: token fora do
+      # .git/config; GH_TOKEN só nos passos de release (só em publicação).
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            agent/requirements.txt
+            agent/requirements-dev.txt
       - name: Instalar dependências
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-dev.txt
-      # Versões declaradas têm que concordar entre si — e com a tag,
-      # quando o push é de tag v*: sem isso a tag publicaria binários
-      # com a versão antiga embutida (rodada 3). Só lê os arquivos;
-      # quem muda versão muda nos três lugares.
+      # Versões declaradas concordam entre si e com a tag v* (script).
       - name: Conferir versões declaradas (e a tag, se for tag)
-        run: |
-          set -euo pipefail
-          PYPROJECT_VERSION="$(grep -E '^version = ' pyproject.toml | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')"
-          INIT_VERSION="$(grep -E '^__version__' painelmac/__init__.py | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')"
-          ANDROID_VERSION="$(grep -E 'versionName' ../android/app/build.gradle.kts | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
-          echo "pyproject=$PYPROJECT_VERSION __version__=$INIT_VERSION android=$ANDROID_VERSION"
-          if [ "$PYPROJECT_VERSION" != "$INIT_VERSION" ] || [ "$PYPROJECT_VERSION" != "$ANDROID_VERSION" ]; then
-            echo "Versões divergentes: atualize pyproject.toml, painelmac/__init__.py e android/app/build.gradle.kts juntos." >&2
-            exit 1
-          fi
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
-            TAG_VERSION="${GITHUB_REF_NAME#v}"
-            if [ "$TAG_VERSION" != "$PYPROJECT_VERSION" ]; then
-              echo "Tag $GITHUB_REF_NAME não bate com a versão declarada $PYPROJECT_VERSION." >&2
-              echo "Atualize as versões declaradas antes de criar a tag." >&2
-              exit 1
-            fi
-          fi
-      # requirements.txt e pyproject.toml declaram as mesmas
-      # dependências; divergência silenciosa já foi achado de auditoria.
+        run: bash ../ci/scripts/check-versions.sh
+      # Drift requirements.txt x pyproject.toml quebra o CI.
       - name: Conferir drift de dependências
         run: python scripts/check-deps-drift.py
       - name: Ruff
         run: ruff check .
-      - name: Testes
+      # mypy do requirements-dev.txt; configuração no pyproject.toml.
+      - name: Mypy
+        run: mypy painelmac
+      # Piso de cobertura no addopts do pyproject.toml.
+      - name: Testes (com cobertura via addopts)
         run: pytest -q
       - name: Sintaxe do painel web, dos scripts e dos contratos
-        run: |
-          node --check painelmac/web/app.js
-          for script in scripts/*.sh ../macos-app/*.sh; do
-            bash -n "$script"
-          done
-          python -c "import glob, json; [json.load(open(f)) for f in glob.glob('../contracts/*.json')]"
-      # Sem "|| true": vulnerabilidade conhecida deixa o CI vermelho até a
-      # dependência ser atualizada. Versão do auditor fixada para o
-      # resultado ser reproduzível. Audita runtime E dev.
+        run: bash ../ci/scripts/check-syntax.sh
+      # Sem "|| true": vulnerabilidade conhecida deixa o CI vermelho.
       - name: Auditoria de dependências
         run: |
           pip install "pip-audit==2.10.1"
           pip-audit -r requirements.txt -r requirements-dev.txt
 
-  # needs agent: a release só sai se os testes do agente passarem. Custa o
-  # tempo do job agent (~35 s) em série, mas evita publicar APK/DMG com o
-  # agente quebrado — e não usa artifact entre jobs (cota estourada).
-  #
-  # Permissões: este job tem contents: write porque publica a release, e
-  # roda também em PR (para testar o build). O vazamento prático do token
-  # em PR é fechado com persist-credentials: false (o token não fica no
-  # .git/config) e com o GH_TOKEN citado só no passo de release, que tem
-  # "if: push" — código de PR não executa esse passo nem recebe o token
-  # no ambiente. Em PR de fork o token já é somente leitura por padrão.
-  #
-  # Concorrência: em push, android, macos-app e o finalizador de notas
-  # dividem o grupo "painel-mac-release" (sem cancelar): publicar APK e
-  # DMG na mesma release nunca corre em paralelo — nem entre os jobs da
-  # mesma execução, nem entre um push na main e uma tag. "queue: max"
-  # é essencial: sem ele a fila do grupo guarda um único job pendente e
-  # um terceiro job (ex.: o DMG de um segundo push) cancelaria o
-  # pendente anterior, perdendo uma publicação em silêncio (rodada 3).
-  # Em PR cada job usa um grupo próprio por ref, para não serializar
-  # PRs à toa.
-  android:
+  # Smoke instrumentado na API 28 (Fire OS 7): emulador x86_64 com
+  # KVM roda connectedDebugAndroidTest e gateia a publicação do APK.
+  android-smoke:
     needs: agent
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      contents: write # publicar a release (só em push; ver acima)
+      contents: read
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      # KVM: sem isso o emulador estoura o timeout.
+      - name: Habilitar KVM
+        run: bash ../ci/scripts/enable-kvm.sh
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+      - name: Gerar o Gradle wrapper se faltar
+        run: bash ../ci/scripts/ensure-gradle-wrapper.sh
+      - uses: gradle/actions/wrapper-validation@v3
+      - name: Testes instrumentados no emulador (API 28)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 28
+          arch: x86_64
+          target: default
+          disable-animations: true
+          emulator-options: >-
+            -no-snapshot-save -no-window -gpu swiftshader_indirect
+            -noaudio -no-boot-anim -camera-back none
+          script: cd android && ./gradlew connectedDebugAndroidTest --stacktrace
+
+  # needs agent + android-smoke: APK que não sobe na API do tablet
+  # não chega à release. Token/secrets só em evento de publicação
+  # (push main/tag ou dispatch main/tag); PR compila sem eles e sem
+  # GH_TOKEN no ambiente. Publicação serializada no grupo
+  # painel-mac-release com queue: max (sem isso um job pendente
+  # seria cancelado em silêncio — rodada 3). Canais (rodada 4):
+  # main -> pré-release móvel latest; tag v* -> release imutável;
+  # v1.0.0 histórica, nada mais publica nela. Detalhes: docs/AUDITORIA.md.
+  android:
+    needs: [agent, android-smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # publicar a release (só em publicação; ver acima)
+      id-token: write # attest-build-provenance (só em push)
+      attestations: write # attest-build-provenance (só em push)
     concurrency:
-      group: ${{ github.event_name == 'push' && 'painel-mac-release' || format('ci-android-{0}', github.ref) }}
+      group: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))) && 'painel-mac-release' || format('ci-android-{0}', github.ref) }}
       cancel-in-progress: false
       queue: max
     defaults:
@@ -126,80 +137,106 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+      # Wrapper versionado é o normal; gerar aqui é rede de segurança.
       - name: Gerar o Gradle wrapper se faltar
+        run: bash ../ci/scripts/ensure-gradle-wrapper.sh
+      # Jar do wrapper conferido contra checksums conhecidos do Gradle.
+      - uses: gradle/actions/wrapper-validation@v3
+      # IME não lê texto do campo (A3): trava por grep no script.
+      - name: Conferir que o IME não lê texto do campo (A3)
+        run: bash ../ci/scripts/check-ime-no-read.sh
+      # Assinatura release opt-in por secrets KEYSTORE_* (docs/AMBIENTE.md);
+      # sem os quatro publica o debug da chave versionada (A1).
+      - name: Detectar secrets de assinatura release
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))) && secrets.KEYSTORE_BASE64 || '' }}
+          KEYSTORE_PASSWORD: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))) && secrets.KEYSTORE_PASSWORD || '' }}
+          KEY_ALIAS: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))) && secrets.KEY_ALIAS || '' }}
+          KEY_PASSWORD: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))) && secrets.KEY_PASSWORD || '' }}
+        run: bash ../ci/scripts/detect-android-signing.sh
+      - name: Decodificar keystore release (temporária)
+        if: steps.signing.outputs.has-release-signing == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
-            gradle wrapper --gradle-version 8.9
-          fi
-          chmod +x gradlew
-      # assembleRelease sem assinatura só valida R8/shrink; o APK publicado
-      # continua sendo o debug (ver docs/AMBIENTE.md).
-      - name: Testes unitários e APKs debug e release
-        run: ./gradlew test assembleDebug assembleRelease --stacktrace
-      # Sem "|| true" e nas duas classpaths: play-services em qualquer uma
-      # quebra o Fire OS. Se o Gradle falhar, o passo falha junto.
+          set -euo pipefail
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/painel-mac-release.jks"
+          chmod 600 "$RUNNER_TEMP/painel-mac-release.jks"
+      # Sem assinatura release o assembleRelease só valida R8/shrink.
+      - name: Testes, lint, detekt e APKs debug e release
+        env:
+          KEYSTORE_PATH: ${{ steps.signing.outputs.has-release-signing == 'true' && format('{0}/painel-mac-release.jks', runner.temp) || '' }}
+          KEYSTORE_PASSWORD: ${{ steps.signing.outputs.has-release-signing == 'true' && secrets.KEYSTORE_PASSWORD || '' }}
+          KEY_ALIAS: ${{ steps.signing.outputs.has-release-signing == 'true' && secrets.KEY_ALIAS || '' }}
+          KEY_PASSWORD: ${{ steps.signing.outputs.has-release-signing == 'true' && secrets.KEY_PASSWORD || '' }}
+        run: ./gradlew test lintDebug detekt assembleDebug assembleRelease --stacktrace
+      # play-services em qualquer classpath quebra o Fire OS.
       - name: Conferir ausência de play-services
+        run: bash ../ci/scripts/check-no-play-services.sh
+      # A1: APK debug assinado com a chave versionada; fingerprint
+      # ausente falha com instrução (script).
+      - name: Conferir certificado do APK debug contra a fingerprint versionada (A1)
+        env:
+          HAS_RELEASE_SIGNING: ${{ steps.signing.outputs.has-release-signing }}
+        run: bash ../ci/scripts/check-apk-certificate.sh
+      # Caminho do APK errado quebra aqui, não no upload por cota.
+      - name: Conferir que o APK a publicar existe
+        env:
+          APK_PATH: ${{ steps.signing.outputs.apk-path }}
         run: |
-          for config in debugRuntimeClasspath releaseRuntimeClasspath; do
-            ./gradlew :app:dependencies --configuration "$config" > "/tmp/deps-$config.txt"
-            if grep -i "play-services" "/tmp/deps-$config.txt"; then
-              echo "Dependência play-services encontrada em $config (proibido no Fire OS)"
-              exit 1
-            fi
-          done
-      # Verificação separada e dura: se o caminho do APK estiver errado,
-      # o CI quebra aqui — o upload abaixo pode falhar só por cota/rede.
-      - name: Conferir que o APK existe
-        run: |
-          test -f app/build/outputs/apk/debug/app-debug.apk
-          ls -lh app/build/outputs/apk/debug/app-debug.apk
+          test -f "$APK_PATH"
+          ls -lh "$APK_PATH"
+      # Provenance (SLSA/Sigstore): só em push.
+      - name: Attest build provenance do APK
+        if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: android/${{ steps.signing.outputs.apk-path }}
       - name: Publicar APK como artifact
         id: upload-apk
         continue-on-error: true # cota de artifacts estourada não quebra o CI
         uses: actions/upload-artifact@v4
         with:
           name: painel-mac-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/${{ steps.signing.outputs.apk-path }}
           if-no-files-found: error
           retention-days: 30
       - name: Avisar se o artifact não subiu
         if: steps.upload-apk.outcome == 'failure'
-        run: echo "::warning::Artifact do APK não subiu (cota?). O APK segue publicado na release em push."
-      # Release: push na main publica na v1.0.0 (canal atual, decisão do
-      # usuário — ver docs/DECISOES.md); push de tag v* publica na tag.
-      # As notas deste passo afirmam SÓ o APK (rodada 3): se o job do
-      # DMG falhar, as notas não podem dizer que os dois foram
-      # atualizados. Quem afirma APK+DMG é o job finalizador
-      # release-notes, que só roda com os dois jobs verdes e confere os
-      # arquivos presentes na release.
+        run: echo "::warning::Artifact do APK não subiu (cota?). O APK segue publicado na release em evento de publicação."
+      - name: Apagar keystore release temporária
+        if: always() && steps.signing.outputs.has-release-signing == 'true'
+        run: rm -f "$RUNNER_TEMP/painel-mac-release.jks"
+      # Publicação via ci/scripts/publish-release-asset.sh: notas
+      # afirmam só o APK; o finalizador afirma APK+DMG+SHA256SUMS.
       - name: Publicar APK na release
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.0.0' }}
-        run: |
-          NOTES="Painel Mac $TAG — app-debug.apk (Fire HD 8, sem Play Services) atualizado em $(date -u '+%Y-%m-%d %H:%M UTC') a partir do commit $GITHUB_SHA. Publicação em andamento ou parcial: o PainelMac.dmg pode ser de um commit anterior até o job do Mac terminar. A v1.0.0 é o canal atual: cada push na main republica os arquivos aqui até sair uma versão nova."
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" \
-              app/build/outputs/apk/debug/app-debug.apk --clobber
-            gh release edit "$TAG" --title "Painel Mac $TAG" --notes "$NOTES"
-          else
-            gh release create "$TAG" \
-              app/build/outputs/apk/debug/app-debug.apk \
-              --title "Painel Mac $TAG" --notes "$NOTES"
-          fi
-
-  # App do Mac (barra de menus + agente embutido): compila no macos-15,
-  # passa por smoke tests e publica o PainelMac.dmg na mesma release do
-  # APK. Mesmas regras de token/concorrência do job android.
+          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest' }}
+          ASSET_PATH: ${{ steps.signing.outputs.apk-path }}
+          ASSET_NAME: ${{ steps.signing.outputs.apk-name }}
+          OTHER_NAME: PainelMac.dmg
+          ASSET_DESC: (Fire HD 8, sem Play Services)
+          OTHER_JOB: do Mac
+        run: bash ../ci/scripts/publish-release-asset.sh
+  # App do Mac no macos-15; publica o DMG na mesma release do APK,
+  # mesmas regras de token/concorrência/canais do job android.
   macos-app:
     needs: agent
     runs-on: macos-15
     timeout-minutes: 30
     permissions:
-      contents: write # publicar a release (só em push; ver job android)
+      contents: write # publicar a release (só em publicação; ver android)
+      id-token: write # attest-build-provenance (só em push)
+      attestations: write # attest-build-provenance (só em push)
     concurrency:
-      group: ${{ github.event_name == 'push' && 'painel-mac-release' || format('ci-macos-app-{0}', github.ref) }}
+      group: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))) && 'painel-mac-release' || format('ci-macos-app-{0}', github.ref) }}
       cancel-in-progress: false
       queue: max
     steps:
@@ -210,190 +247,189 @@ jobs:
         id: setup-python
         with:
           python-version: "3.13"
+          cache: pip
+          cache-dependency-path: agent/requirements.txt
       - name: Sintaxe do build
         run: |
           bash -n macos-app/build-app.sh
           bash -n macos-app/check-minos.sh
-      # A versão embutida no app vem da declarada no pyproject (já
-      # conferida contra __version__/Android/tag no job agent), nunca
-      # do padrão fixo do build-app.sh.
+      # Versão do app vem do pyproject, nunca do padrão do build.
       - name: Versão declarada para o build
-        run: |
-          VERSION="$(grep -E '^version = ' agent/pyproject.toml | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')"
-          test -n "$VERSION"
-          echo "PAINELMAC_VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "Versão do build: $VERSION"
+        run: bash ci/scripts/macos-declared-version.sh
+      # A5: certificado autoassinado estável opcional via secrets
+      # MACOS_CERT_* (docs/AMBIENTE.md); sem ele, ad-hoc como antes.
+      - name: Detectar certificado de assinatura do Mac
+        id: mac-cert
+        env:
+          MACOS_CERT_P12_BASE64: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))) && secrets.MACOS_CERT_P12_BASE64 || '' }}
+          MACOS_CERT_PASSWORD: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))) && secrets.MACOS_CERT_PASSWORD || '' }}
+        run: bash ci/scripts/detect-macos-cert.sh
+      # Keychain temporário do job; exporta CODESIGN_IDENTITY (script).
+      - name: Importar certificado em keychain temporário
+        if: steps.mac-cert.outputs.has-cert == 'true'
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          EXPECTED_IDENTITY: ${{ vars.MACOS_CODESIGN_IDENTITY }}
+        run: bash ci/scripts/import-macos-cert.sh
       - name: Compilar PainelMac.app e PainelMac.dmg
         env:
           PAINELMAC_PYTHON: ${{ steps.setup-python.outputs.python-path }}
         run: bash macos-app/build-app.sh
-      # O venv de build contém pyobjc (darwin) e o PyInstaller, que o
-      # pip-audit do job agent (Linux) não enxerga. Audita o ambiente
-      # instalado de verdade, sem "|| true". pip/setuptools do venv são
-      # atualizados antes para a auditoria mirar as dependências do
-      # projeto, não o ensurepip velho do runner.
+      # pip-audit do venv de build (pyobjc/PyInstaller), sem "|| true".
       - name: Auditoria de dependências do build do Mac
         run: |
           macos-app/.build-venv/bin/python -m pip install --quiet --upgrade pip setuptools
           macos-app/.build-venv/bin/python -m pip install --quiet "pip-audit==2.10.1"
           macos-app/.build-venv/bin/python -m pip_audit --skip-editable
       - name: Smoke — versão, assinatura, minos e DMG
-        run: |
-          set -euo pipefail
-          APP="macos-app/dist/PainelMac.app"
-          AGENT="$APP/Contents/Resources/agent/painelmac-agent"
-          test -x "$APP/Contents/MacOS/PainelMac"
-          test -x "$AGENT"
-          test -f macos-app/dist/PainelMac.dmg
-          # A versão impressa tem que ser a declarada (PAINELMAC_VERSION
-          # veio do pyproject), não um padrão qualquer do build.
-          REPORTED="$("$APP/Contents/MacOS/PainelMac" --version)"
-          echo "$REPORTED"
-          test "$REPORTED" = "PainelMac $PAINELMAC_VERSION"
-          codesign --verify --deep --strict --verbose=2 "$APP"
-          # macOS 13+ provado binário a binário, não só no Info.plist.
-          bash macos-app/check-minos.sh "$APP" 13.0
-          # DMG íntegro e o app DENTRO dele assinado (o que o usuário
-          # arrasta para Aplicativos é esse, não o de dist/).
-          hdiutil verify macos-app/dist/PainelMac.dmg
-          MOUNT="$(mktemp -d)"
-          trap 'hdiutil detach "$MOUNT" -force >/dev/null 2>&1 || true; rmdir "$MOUNT" 2>/dev/null || true' EXIT
-          hdiutil attach macos-app/dist/PainelMac.dmg -readonly -nobrowse -mountpoint "$MOUNT"
-          test -x "$MOUNT/PainelMac.app/Contents/MacOS/PainelMac"
-          codesign --verify --deep --strict --verbose=2 "$MOUNT/PainelMac.app"
-          hdiutil detach "$MOUNT"
-          trap - EXIT
-          rmdir "$MOUNT"
-          # diagnose com home temporário: não toca config real.
-          SMOKE_HOME="$(mktemp -d)"
-          trap 'rm -rf "$SMOKE_HOME"' EXIT
-          PAINELMAC_HOME="$SMOKE_HOME" "$AGENT" diagnose
-      # Smoke de verdade (não só demo): sobe o agente embutido com home
-      # temporário, clipboard ligado e certificado regenerado pela CLI
-      # embutida, pareia pela API e confere health/painel//info com
-      # token. Portas altas e timeouts curtos; trap mata o agente.
+        run: bash ci/scripts/smoke-macos-bundle.sh
+      # Smoke real do agente embutido (script): pareamento e /info.
       - name: Smoke — agente embutido real (health, painel, pareamento, /info)
-        run: |
-          set -euo pipefail
-          AGENT="macos-app/dist/PainelMac.app/Contents/Resources/agent/painelmac-agent"
-          SMOKE_HOME="$(mktemp -d)"
-          export PAINELMAC_HOME="$SMOKE_HOME"
-          "$AGENT" clipboard on
-          "$AGENT" tls regen
-          "$AGENT" tls status
-          PAIR_OUTPUT="$("$AGENT" pair)"
-          echo "$PAIR_OUTPUT" | grep -E '^Código de pareamento:' || true
-          CODE="$(echo "$PAIR_OUTPUT" | grep -oE '[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}' | head -1)"
-          test -n "$CODE"
-          "$AGENT" run --port 18766 > /tmp/painelmac-real.log 2>&1 &
-          AGENT_PID=$!
-          trap 'kill "$AGENT_PID" 2>/dev/null || true; wait "$AGENT_PID" 2>/dev/null || true; rm -rf "$SMOKE_HOME"' EXIT
-          HEALTH=""
-          for attempt in $(seq 1 30); do
-            if HEALTH="$(curl -fsS --max-time 2 http://127.0.0.1:18766/api/v1/health 2>/dev/null)"; then
-              break
-            fi
-            kill -0 "$AGENT_PID" 2>/dev/null || break
-            sleep 1
-          done
-          if [ -z "$HEALTH" ]; then
-            echo "Agente real não respondeu no health. Log:" >&2
-            cat /tmp/painelmac-real.log >&2
-            exit 1
-          fi
-          echo "Health: $HEALTH"
-          echo "$HEALTH" | grep -q '"status"[[:space:]]*:[[:space:]]*"ok"'
-          echo "$HEALTH" | grep -q "\"version\"[[:space:]]*:[[:space:]]*\"$PAINELMAC_VERSION\""
-          curl -fsS --max-time 5 http://127.0.0.1:18766/ | grep -q "Painel Mac"
-          TOKEN="$(curl -fsS --max-time 5 -X POST http://127.0.0.1:18766/api/v1/pair \
-            -H 'Content-Type: application/json' \
-            -d "{\"code\":\"$CODE\",\"device_name\":\"CI smoke\"}" \
-            | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
-          test -n "$TOKEN"
-          INFO="$(curl -fsS --max-time 5 -H "Authorization: Bearer $TOKEN" \
-            http://127.0.0.1:18766/api/v1/info)"
-          echo "Info: $INFO"
-          # Clipboard ligado na config não pode voltar "off". Voltar
-          # "unavailable" no runner (sem sessão gráfica de verdade)
-          # é aviso, não falha — no Mac do usuário ele tem que ser "on"
-          # (checklist em docs/DECISOES.md).
-          CLIPBOARD="$(echo "$INFO" | python3 -c 'import json,sys; print(json.load(sys.stdin)["features"]["clipboard"])')"
-          test "$CLIPBOARD" != "off"
-          if [ "$CLIPBOARD" = "unavailable" ]; then
-            echo "::warning::features.clipboard=unavailable no runner do CI (sem pasteboard). Conferir no Mac real."
-          fi
-          kill "$AGENT_PID"
-          wait "$AGENT_PID" 2>/dev/null || true
-          trap - EXIT
-          rm -rf "$SMOKE_HOME"
-          echo "Smoke real OK."
+        run: bash ci/scripts/smoke-macos-agent.sh
       - name: Smoke — agente embutido responde no health (demo)
-        run: |
-          set -euo pipefail
-          AGENT="macos-app/dist/PainelMac.app/Contents/Resources/agent/painelmac-agent"
-          "$AGENT" run --demo --port 18765 > /tmp/painelmac-demo.log 2>&1 &
-          DEMO_PID=$!
-          trap 'kill "$DEMO_PID" 2>/dev/null || true; wait "$DEMO_PID" 2>/dev/null || true' EXIT
-          for attempt in $(seq 1 30); do
-            if BODY="$(curl -fsS --max-time 2 http://127.0.0.1:18765/api/v1/health 2>/dev/null)"; then
-              echo "Health demo: $BODY"
-              echo "$BODY" | grep -q '"status"[[:space:]]*:[[:space:]]*"ok"'
-              echo "$BODY" | grep -q "\"version\"[[:space:]]*:[[:space:]]*\"$PAINELMAC_VERSION\""
-              exit 0
-            fi
-            kill -0 "$DEMO_PID" 2>/dev/null || break
-            sleep 1
-          done
-          echo "Agente demo não respondeu no health. Log:" >&2
-          cat /tmp/painelmac-demo.log >&2
-          exit 1
-      # Notas afirmam SÓ o DMG (ver job android); o finalizador afirma
-      # os dois quando ambos os jobs passam.
-      - name: Publicar DMG na release
+        run: bash ci/scripts/smoke-macos-demo.sh
+      # Provenance (SLSA/Sigstore): só em push.
+      - name: Attest build provenance do DMG
         if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: macos-app/dist/PainelMac.dmg
+      - name: Apagar keychain temporário
+        if: always() && steps.mac-cert.outputs.has-cert == 'true'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/painel-mac-signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/painel-mac-cert.p12"
+      # Notas afirmam só o DMG; mesmo script de publicação do APK.
+      - name: Publicar DMG na release
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.0.0' }}
-        run: |
-          NOTES="Painel Mac $TAG — PainelMac.dmg (app do Mac, barra de menus) atualizado em $(date -u '+%Y-%m-%d %H:%M UTC') a partir do commit $GITHUB_SHA. Publicação em andamento ou parcial: o app-debug.apk pode ser de um commit anterior até o job do Android terminar. A v1.0.0 é o canal atual: cada push na main republica os arquivos aqui até sair uma versão nova."
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" macos-app/dist/PainelMac.dmg --clobber
-            gh release edit "$TAG" --title "Painel Mac $TAG" --notes "$NOTES"
-          else
-            gh release create "$TAG" macos-app/dist/PainelMac.dmg \
-              --title "Painel Mac $TAG" --notes "$NOTES"
-          fi
-
-  # Finalizador das notas: só roda em push com android E macos-app
-  # verdes, confere que os dois arquivos estão na release e só então
-  # as notas afirmam APK+DMG do mesmo commit. Se um job falhar, este
-  # não roda e valem as notas parciais do job que publicou — a release
-  # nunca afirma o que falta (rodada 3). Mesmo grupo de concorrência
-  # (queue: max) para não correr junto de outra publicação.
+          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest' }}
+          ASSET_PATH: macos-app/dist/PainelMac.dmg
+          ASSET_NAME: PainelMac.dmg
+          OTHER_NAME: APK
+          ASSET_DESC: (app do Mac, barra de menus)
+          OTHER_JOB: do Android
+        run: bash ci/scripts/publish-release-asset.sh
+  # Finalizador: só em publicação com android+macos-app verdes.
+  # Confere marcador/tag/assets, baixa o publicado e gera o
+  # SHA256SUMS disso; só então afirma APK+DMG. Sem checkout de
+  # propósito: nada aqui executa código do repositório, por isso
+  # este bloco fica inline em vez de virar ci/scripts/*.sh.
   release-notes:
     needs: [android, macos-app]
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
-      contents: write # editar título/notas da release
+      contents: write # SHA256SUMS + título/notas da release
     concurrency:
       group: painel-mac-release
       cancel-in-progress: false
       queue: max
     steps:
-      - name: Afirmar APK e DMG nas notas (conferindo os arquivos)
+      - name: Conferir assets, gerar SHA256SUMS e afirmar nas notas
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.0.0' }}
+          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest' }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          ASSETS="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --json assets --jq '.assets[].name')"
-          echo "Arquivos na release $TAG:"
+          RELEASE_JSON="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --json body,assets)"
+          MARKER="$(printf '%s' "$RELEASE_JSON" | jq -r '.body // ""' \
+            | sed -n 's/.*painel-mac-commit: \([0-9a-f]\{40\}\).*/\1/p' | head -1)"
+          ASSETS="$(printf '%s' "$RELEASE_JSON" | jq -r '.assets[].name')"
+          echo "Arquivos na release $TAG (marcador: ${MARKER:-nenhum}):"
           echo "$ASSETS"
-          echo "$ASSETS" | grep -qx "app-debug.apk"
-          echo "$ASSETS" | grep -qx "PainelMac.dmg"
-          NOTES="Painel Mac $TAG — app-debug.apk (Fire HD 8, sem Play Services) e PainelMac.dmg (app do Mac, barra de menus), atualizados em $(date -u '+%Y-%m-%d %H:%M UTC') a partir do commit $GITHUB_SHA. A v1.0.0 é o canal atual: cada push na main republica os arquivos aqui até sair uma versão nova."
+          if [ "$MARKER" != "$GITHUB_SHA" ]; then
+            # Execução velha cujo latest já foi substituído por uma
+            # mais nova: não afirma nada e não é erro.
+            if [ "$TAG" = "latest" ] && [ -n "$MARKER" ]; then
+              STATUS="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$MARKER" \
+                --jq .status 2>/dev/null || echo unknown)"
+              if [ "$STATUS" = "ahead" ]; then
+                echo "::warning::latest já está num commit mais novo ($MARKER); finalizador velho ignorado."
+                exit 0
+              fi
+            fi
+            echo "Marcador da release não é este commit; não afirmo nada." >&2
+            exit 1
+          fi
+          # A tag tem que apontar para este commit (desreferencia
+          # tag anotada, se for o caso).
+          REF_JSON="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG")"
+          REF_TYPE="$(printf '%s' "$REF_JSON" | jq -r .object.type)"
+          REF_SHA="$(printf '%s' "$REF_JSON" | jq -r .object.sha)"
+          if [ "$REF_TYPE" = "tag" ]; then
+            REF_SHA="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$REF_SHA" \
+              --jq .object.sha)"
+          fi
+          if [ "$REF_SHA" != "$GITHUB_SHA" ]; then
+            echo "Tag $TAG aponta para $REF_SHA, não para $GITHUB_SHA." >&2
+            exit 1
+          fi
+          # Exatamente um APK (debug ou release) + o DMG; SHA256SUMS
+          # pode já existir num rerun deste finalizador. Qualquer
+          # outro arquivo é inesperado e trava a afirmação.
+          APK_NAME=""
+          for name in $ASSETS; do
+            case "$name" in
+              app-debug.apk|app-release.apk)
+                [ -z "$APK_NAME" ] || { echo "Dois APKs na release." >&2; exit 1; }
+                APK_NAME="$name" ;;
+              PainelMac.dmg|SHA256SUMS) ;;
+              *) echo "Arquivo inesperado na release: $name" >&2; exit 1 ;;
+            esac
+          done
+          [ -n "$APK_NAME" ] || { echo "Nenhum APK na release." >&2; exit 1; }
+          printf '%s\n' "$ASSETS" | grep -qx "PainelMac.dmg"
+          # Baixa o que está publicado e soma a partir disso.
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$WORK"
+          (cd "$WORK" && sha256sum PainelMac.dmg "$APK_NAME" > SHA256SUMS.new \
+            && mv SHA256SUMS.new SHA256SUMS && sha256sum -c SHA256SUMS)
+          cat "$WORK/SHA256SUMS"
+          if printf '%s\n' "$ASSETS" | grep -qx "SHA256SUMS"; then
+            # Rerun: o SHA256SUMS publicado foi baixado junto (e foi
+            # sobrescrito localmente acima, então compara com uma
+            # cópia nova baixada à parte).
+            mkdir "$WORK/existing"
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --pattern SHA256SUMS --dir "$WORK/existing"
+            if cmp -s "$WORK/SHA256SUMS" "$WORK/existing/SHA256SUMS"; then
+              echo "SHA256SUMS já publicado e idêntico; mantenho."
+            elif [ "$TAG" = "latest" ]; then
+              gh release upload latest "$WORK/SHA256SUMS" \
+                --repo "$GITHUB_REPOSITORY" --clobber
+            else
+              echo "SHA256SUMS existente difere do recalculado numa" >&2
+              echo "release imutável; não substituo. Investigue." >&2
+              exit 1
+            fi
+          else
+            gh release upload "$TAG" "$WORK/SHA256SUMS" \
+              --repo "$GITHUB_REPOSITORY"
+          fi
+          if [ "$TAG" = "latest" ]; then
+            TITLE="Painel Mac latest — main (pré-release móvel)"
+            CHANNEL="Canal latest: pré-release móvel da main, recriada a cada publicação. Para versão estável, use uma release vX.Y.Z. A v1.0.0 antiga é histórica e não recebe mais arquivos."
+          else
+            TITLE="Painel Mac $TAG"
+            CHANNEL="Release estável $TAG (imutável: arquivos nunca são substituídos)."
+          fi
+          if [ "$APK_NAME" = "app-release.apk" ]; then
+            APK_TEXT="app-release.apk (Fire HD 8, sem Play Services, assinatura release)"
+          else
+            APK_TEXT="app-debug.apk (Fire HD 8, sem Play Services, chave debug pública versionada — fingerprint em android/keystore/debug-cert-sha256.txt)"
+          fi
+          PROVENANCE=""
+          if [ "$EVENT_NAME" = "push" ]; then
+            PROVENANCE=" Provenance de build (attestation) gerada para o APK e o DMG neste push."
+          fi
+          NOTES="Painel Mac — $APK_TEXT e PainelMac.dmg (app do Mac, barra de menus), publicados em $(date -u '+%Y-%m-%d %H:%M UTC') a partir do commit $GITHUB_SHA. SHA256SUMS confere os dois arquivos (sha256sum -c SHA256SUMS).$PROVENANCE $CHANNEL
+          <!-- painel-mac-commit: $GITHUB_SHA -->"
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --title "Painel Mac $TAG" --notes "$NOTES"
+            --title "$TITLE" --notes "$NOTES"
