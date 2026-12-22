@@ -27,10 +27,15 @@ echo "Health: $HEALTH"
 echo "$HEALTH" | grep -q '"status"[[:space:]]*:[[:space:]]*"ok"'
 echo "$HEALTH" | grep -q "\"version\"[[:space:]]*:[[:space:]]*\"$PAINELMAC_VERSION\""
 curl -fsS --max-time 5 http://127.0.0.1:18766/ | grep -q "Painel Mac"
-TOKEN="$(curl -fsS --max-time 5 -X POST http://127.0.0.1:18766/api/v1/pair \
+PAIR_OUTPUT="$("$AGENT" pair)"
+echo "$PAIR_OUTPUT" | grep -E '^Código de pareamento:' || true
+CODE="$(echo "$PAIR_OUTPUT" | sed -n 's/^Código de pareamento: //p' | head -1)"
+test -n "$CODE"
+PAIR_RESPONSE="$(curl -sS --max-time 5 -X POST http://127.0.0.1:18766/api/v1/pair \
   -H 'Content-Type: application/json' \
-  -d "{\"code\":\"$CODE\",\"device_name\":\"CI smoke\"}" \
-  | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
+  -d "{\"code\":\"$CODE\",\"device_name\":\"CI smoke\"}")"
+echo "Pair: $PAIR_RESPONSE"
+TOKEN="$(echo "$PAIR_RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
 test -n "$TOKEN"
 INFO="$(curl -fsS --max-time 5 -H "Authorization: Bearer $TOKEN" \
   http://127.0.0.1:18766/api/v1/info)"

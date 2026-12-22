@@ -67,8 +67,6 @@ style:
   LoopWithTooManyJumpStatements:
     active: false
   # Strings de protocolo/chave repetidas entre camadas de propósito.
-  StringLiteralDuplication:
-    active: false
   DestructuringDeclarationWithTooManyEntries:
     active: false
   CollapsibleIfStatements:
@@ -81,6 +79,4 @@ style:
   UnusedParameter:
     active: false
   UnnecessaryFilter:
-    active: false
-  UseAnyOrNone:
     active: false
