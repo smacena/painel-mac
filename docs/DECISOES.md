@@ -316,6 +316,11 @@ Registradas durante a geração (20/12/2026), conforme a seção 17 da spec.
   `192.168.1.50`) em README, docs e spec. Exemplos em
   `contracts/` e testes das outras frentes ficam com elas.
 
+- **Scripts do CI em `ci/scripts/` (rodada 4).** Blocos longos do
+  `ci.yml` vivem como scripts versionados para o workflow caber no
+  editor web do GitHub; o finalizador de release segue inline por
+  não fazer checkout. Comportamento inalterado.
+
 ### Pendências manuais da rodada 4
 
 - [ ] Rodar **Generate debug keystore** e **Generate Gradle

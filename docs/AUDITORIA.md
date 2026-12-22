@@ -443,6 +443,16 @@ secrets de assinatura só em evento de publicação, grupo
   reagrupados por módulo. Agente: 197 → 247 testes. IME não
   foi dividido (risco sem compilar; registrado no código).
 
+- **CI enxuto para o editor web.** O `ci.yml` da rodada 4 tinha 931
+  linhas e não colava no editor web do GitHub; os blocos `run: |`
+  longos viraram scripts versionados em `ci/scripts/*.sh` (corpos
+  idênticos, publicação APK/DMG unificada com `ASSET_DESC`/
+  `OTHER_JOB` via env) e o workflow caiu para 435 linhas, sem mudar
+  jobs, needs, permissões, triggers, concurrency nem actions. O
+  finalizador `release-notes` ficou inline de propósito: sem
+  checkout, nada nele executa código do repositório. Única adição:
+  a checagem de sintaxe do job `agent` agora inclui `ci/scripts/*.sh`.
+
 ### Pendências da rodada 4 (manuais)
 
 - Rodar os workflows manuais **Generate debug keystore** e
