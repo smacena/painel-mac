@@ -37,7 +37,7 @@ android {
         versionName = "1.0.0"
         // Fire HD pode ser 32 bits; sem x86.
         ndk {
-            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
         }
         vectorDrawables {
             useSupportLibrary = true

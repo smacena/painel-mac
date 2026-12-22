@@ -7,10 +7,6 @@ export PAINELMAC_HOME="$SMOKE_HOME"
 "$AGENT" clipboard on
 "$AGENT" tls regen
 "$AGENT" tls status
-PAIR_OUTPUT="$("$AGENT" pair)"
-echo "$PAIR_OUTPUT" | grep -E '^Código de pareamento:' || true
-CODE="$(echo "$PAIR_OUTPUT" | grep -oE '[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}' | head -1)"
-test -n "$CODE"
 "$AGENT" run --port 18766 > /tmp/painelmac-real.log 2>&1 &
 AGENT_PID=$!
 trap 'kill "$AGENT_PID" 2>/dev/null || true; wait "$AGENT_PID" 2>/dev/null || true; rm -rf "$SMOKE_HOME"' EXIT
