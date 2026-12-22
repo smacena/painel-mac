@@ -1,0 +1,86 @@
+# Detekt conservador (auditoria externa, item A11).
+#
+# Estratégia: buildUponDefaultConfig = true (no build.gradle.kts) e
+# maxIssues = 0, ou seja, qualquer regra ATIVA que disparar quebra o
+# build. Para isso não virar ruído pré-existente, as regras abaixo estão
+# desligadas uma a uma, com o motivo. O que continua ativo é o que pega
+# problema grave ou regressão clara: potential-bugs (quase todo),
+# empty-blocks, naming, ForbiddenComment (TODO/FIXME), WildcardImport,
+# UnusedImports/UnusedPrivate*, EqualsNullCall, MaxLineLength,
+# GlobalCoroutineUsage, PrintStackTrace, NotImplementedDeclaration etc.
+#
+# Regra nova que comece a disparar deve ser corrigida no código ou
+# desligada aqui com justificativa — nunca subir o maxIssues para
+# esconder o disparo.
+
+build:
+  maxIssues: 0
+  excludeCorrectable: false
+
+config:
+  validation: true
+  warningsAsErrors: false
+
+complexity:
+  # Telas Compose e o IME são funções/classes longas por desenho
+  # (arquivos já divididos por tela); limiar genérico só geraria ruído.
+  LongMethod:
+    active: false
+  LongParameterList:
+    active: false
+  LargeClass:
+    active: false
+  TooManyFunctions:
+    active: false
+  CyclomaticComplexMethod:
+    active: false
+  ComplexCondition:
+    active: false
+  NestedBlockDepth:
+    active: false
+
+exceptions:
+  # O app trata falha de rede/IO degradando para estado de erro em
+  # dezenas de pontos, de propósito e com log; catch genérico aqui é
+  # padrão revisado, não descuido.
+  SwallowedException:
+    active: false
+  TooGenericExceptionCaught:
+    active: false
+
+potential-bugs:
+  # Casts intencionais e revisados: `application as PainelMacApp`,
+  # container via applicationContext e `ViewModel as T` nas factories.
+  UnsafeCast:
+    active: false
+
+style:
+  # Constantes de protocolo/timeout/limite vivem nomeadas onde importa;
+  # o restante é número de layout Compose.
+  MagicNumber:
+    active: false
+  # Guard clauses com return cedo são o estilo do código.
+  ReturnCount:
+    active: false
+  ThrowsCount:
+    active: false
+  LoopWithTooManyJumpStatements:
+    active: false
+  # Strings de protocolo/chave repetidas entre camadas de propósito.
+  StringLiteralDuplication:
+    active: false
+  DestructuringDeclarationWithTooManyEntries:
+    active: false
+  CollapsibleIfStatements:
+    active: false
+  # Ordem de Modifier do Compose segue a leitura da tela, não a
+  # convenção genérica da regra.
+  ModifierOrder:
+    active: false
+  # Callbacks de Compose/navigation com parâmetro não usado são comuns.
+  UnusedParameter:
+    active: false
+  UnnecessaryFilter:
+    active: false
+  UseAnyOrNone:
+    active: false

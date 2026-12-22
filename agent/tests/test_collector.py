@@ -1,6 +1,8 @@
 """Testes do coletor (seção 13.1): disco Data nobrowse, rede, bateria None."""
 
+import sys
 from collections import namedtuple
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import psutil
@@ -103,3 +105,53 @@ def test_static_info_shape():
                 "memory_total", "agent_version", "battery"):
         assert key in info
     assert info["memory_total"] > 0
+
+
+# ------------------------------------------- regressões das auditorias
+# (movidas de test_regressions*.py, reagrupadas por módulo — A14)
+
+
+# --------------------------------------------------------------- item 18
+def test_temperature_sudo_n_cache_and_silent_failure(monkeypatch):
+    from painelmac.collector import Collector
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    collector = Collector(enable_temperature=True)
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(stdout="CPU die temperature: 55.25 C\n")
+
+    with patch("painelmac.collector.subprocess.run", side_effect=fake_run):
+        collector._refresh_temperature()
+    assert calls == [["sudo", "-n", "/usr/bin/powermetrics",
+                      "--samplers", "smc", "-n", "1"]]
+    assert collector._temperature() == 55.2  # cache, sem nova chamada
+    assert len(calls) == 1
+
+    def failing_run(command, **kwargs):
+        raise OSError("sem sudo")
+
+    with patch("painelmac.collector.subprocess.run", side_effect=failing_run):
+        collector._refresh_temperature()
+    assert collector._temperature_cache[1] is None
+
+
+def test_temperature_thread_failure_releases_flag(monkeypatch):
+    import sys
+
+    from painelmac import collector as collector_module
+    from painelmac.collector import Collector
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    collector = Collector(enable_temperature=True)
+    collector._temperature_refreshing = True
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("inesperado")
+
+    with patch.object(collector_module.subprocess, "run", boom):
+        collector._refresh_temperature()
+    assert collector._temperature_refreshing is False
+    assert collector._temperature_cache[1] is None

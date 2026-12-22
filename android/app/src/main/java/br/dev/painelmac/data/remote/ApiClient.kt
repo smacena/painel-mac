@@ -577,7 +577,8 @@ class ApiClient {
 
     /** Lê no máximo [maxBytes]; corpo maior é erro, nunca alocação livre. */
     private fun readBodyLimited(response: Response, maxBytes: Long): ByteArray {
-        val body = response.body ?: return ByteArray(0)
+        // OkHttp 5: Response.body é não-nulo.
+        val body = response.body
         val declared = body.contentLength()
         if (declared > maxBytes) {
             throw IOException("Resposta do agente maior que o limite")
@@ -650,7 +651,7 @@ class ApiClient {
             val digest = MessageDigest.getInstance("SHA-256")
                 .digest(certificate.encoded)
             return digest.joinToString("") { byte ->
-                "%02x".format(byte.toInt() and 0xff)
+                "%02x".format(java.util.Locale.US, byte.toInt() and 0xff)
             }
         }
     }

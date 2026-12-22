@@ -320,3 +320,67 @@ class TempFileCleanerTest {
         }
     }
 }
+
+class ClipboardSnapshotMergeTest {
+
+    @Test
+    fun `evento durante a carga nao some no snapshot`() {
+        val merged = ClipboardSnapshotMerge.merge(
+            server = listOf(1L, 2L),
+            current = listOf(3L, 1L, 2L),
+            idOf = { it },
+            addedIds = setOf(3L),
+            removedIds = emptySet(),
+            cleared = false,
+        )
+        assertEquals(listOf(3L, 1L, 2L), merged)
+    }
+
+    @Test
+    fun `remocao durante a carga nao ressuscita`() {
+        val merged = ClipboardSnapshotMerge.merge(
+            server = listOf(1L, 2L),
+            current = listOf(1L),
+            idOf = { it },
+            addedIds = emptySet(),
+            removedIds = setOf(2L),
+            cleared = false,
+        )
+        assertEquals(listOf(1L), merged)
+    }
+
+    @Test
+    fun `limpeza durante a carga so mantem evento posterior`() {
+        val merged = ClipboardSnapshotMerge.merge(
+            server = listOf(1L, 2L),
+            current = listOf(4L),
+            idOf = { it },
+            addedIds = setOf(4L),
+            removedIds = emptySet(),
+            cleared = true,
+        )
+        assertEquals(listOf(4L), merged)
+    }
+}
+
+class PhoneHistoryRollbackTest {
+
+    @Test
+    fun `snapshot restaura listas exatas`() {
+        val history = PhoneHistory()
+        history.addPhone("primeiro texto", 1_000, "id-1")
+        history.pin("fixado texto", 1_000, "pin-1")
+        val before = history.snapshotLists()
+        history.addPhone("segundo texto", 2_000, "id-2")
+        history.clearPinned()
+        history.restoreLists(before)
+        assertEquals(
+            listOf("primeiro texto"),
+            history.phoneItems(2_000).map { it.text },
+        )
+        assertEquals(
+            listOf("fixado texto"),
+            history.pinnedItems().map { it.text },
+        )
+    }
+}

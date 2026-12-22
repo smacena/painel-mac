@@ -6,6 +6,7 @@ import contextlib
 import logging
 import re
 import socket
+from typing import Any
 
 logger = logging.getLogger("painelmac.discovery")
 
@@ -45,8 +46,8 @@ class Discovery:
     def __init__(self, machine_name: str, port: int) -> None:
         self.machine_name = sanitize_service_name(machine_name)
         self.port = port
-        self._zeroconf = None
-        self._info = None
+        self._zeroconf: Any = None
+        self._info: Any = None
 
     def start(self) -> bool:
         try:

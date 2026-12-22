@@ -4,10 +4,12 @@ Registradas durante a geração (20/12/2026), conforme a seção 17 da spec.
 
 ## Versões e ferramentas
 
-- **Android:** AGP 8.7.3 + Kotlin 2.0.21 + Compose BOM 2024.12.01 +
-  compile/target SDK 35 + Gradle 8.9 (wrapper gerado no CI), em vez de
-  AGP 9: conjunto conhecido e compatível, com JDK 17. `minSdk` 26,
-  `abiFilters` armeabi-v7a + arm64-v8a.
+- **Android:** AGP 8.13.2 + Kotlin 2.2.21 + Compose BOM 2025.12.01 +
+  Gradle 8.13 (wrapper versionado no repo), com JDK 17, em vez de
+  AGP 9 — ver "Rodada 4" no fim deste arquivo para o motivo.
+  `minSdk` 26, `abiFilters` armeabi-v7a + arm64-v8a. (Conjunto
+  anterior, rodadas 1–3: AGP 8.7.3 + Kotlin 2.0.21 + BOM 2024.12.01
+  + Gradle 8.9 gerado no CI.)
 - **Python:** dependências fixadas em versões estáveis verificadas no PyPI
   (atualizadas na rodada 2: psutil 7.2.2, FastAPI 0.168.3, uvicorn
   0.58.0, pydantic 2.14.4, zeroconf 0.154.1, qrcode 8.3.1,
@@ -106,7 +108,8 @@ Registradas durante a geração (20/12/2026), conforme a seção 17 da spec.
   vez); `install.sh`/launchd virou a alternativa. Os dois usam a
   mesma `~/.painel-mac/`: trocar de um para o outro não exige parear
   de novo, e se o agente externo parar, o app assume sozinho.
-- **Release `v1.0.0` é o canal atual** (decisão do usuário): push na
+- **Release `v1.0.0` é o canal atual** (decisão do usuário; **superado
+  na rodada 4** — canais `latest`/`vX.Y.Z`, ver fim do arquivo): push na
   `main` republica APK + DMG nela, com título/notas atualizados por
   `gh release edit` (data + commit); tag `v*` publica na própria tag.
   Publicações nunca correm em paralelo (grupo de concorrência
@@ -212,7 +215,9 @@ Registradas durante a geração (20/12/2026), conforme a seção 17 da spec.
   trocar `uses: actions/checkout@v4` por
   `uses: actions/checkout@<sha> # v4` e deixar o Dependabot propor as
   atualizações de SHA.
-- **Wrapper do Gradle fora do repo:** `android/gradlew` e
+- **Wrapper do Gradle fora do repo (superado na rodada 4:** wrapper
+  8.13 versionado via workflow manual + `wrapper-validation` no CI;
+  resta opcional o `distributionSha256Sum`**):** `android/gradlew` e
   `gradle-wrapper.jar` não estão no repositório; o CI gera o wrapper
   com o Gradle pré-instalado no runner (`gradle wrapper
   --gradle-version 8.9`) e o `gradle-wrapper.properties` não tem
@@ -230,3 +235,102 @@ Registradas durante a geração (20/12/2026), conforme a seção 17 da spec.
   resolvem na hora. Lock completo com hashes (ex.: `pip-compile
   --generate-hashes` ou `uv lock`) é o passo futuro; enquanto isso,
   o risco fica registrado aqui e em `SEGURANCA.md`.
+
+## Rodada 4 (auditoria externa) — decisões
+
+- **Chave debug pública versionada (A1), risco aceito.** A chave
+  debug (`android/keystore/debug.keystore`, alias `androiddebugkey`,
+  senhas `android`, RSA 2048, 36500 dias) é gerada uma vez pelo
+  workflow manual *Generate debug keystore* e commitada na `main`
+  junto da fingerprint SHA-256
+  (`android/keystore/debug-cert-sha256.txt`). Ela é pública de
+  propósito: qualquer pessoa pode assinar um APK que o Android
+  aceita como atualização deste app. Aceito porque (a) sem chave
+  estável cada build do CI tinha uma chave debug nova e o Fire
+  recusava atualizar por cima, forçando desinstalar e perder o
+  pareamento; (b) é uso pessoal num aparelho só, instalação manual;
+  (c) a saída existe: secrets de assinatura release fazem o CI
+  publicar `app-release.apk` em vez do debug. O CI confere a
+  fingerprint do APK debug a cada build e falha se divergir ou se a
+  fingerprint ainda não existir (com instrução de rodar o workflow
+  manual). O workflow nunca regenera uma chave existente.
+  Consequência para o usuário: **desinstalar uma vez** na troca para
+  a chave versionada (perde o pareamento, repareia), depois
+  atualiza por cima para sempre.
+- **Versões Android sem AGP 9.** AGP 8.13.2 + Gradle 8.13 + Kotlin
+  2.2.21 + Compose BOM 2025.12.01. Não subir para AGP 9 agora: sem
+  compilar localmente (sem Java/Android SDK na máquina de
+  desenvolvimento), toda a prova é o CI, e o Compose mais novo puxa
+  `compileSdk` 37/AGP 9 — salto de toolchain + SDK + Compose de uma
+  vez é risco desnecessário para um app que roda num Fire OS 7
+  (API 28). O conjunto escolhido é o degrau estável anterior,
+  compatível entre si e com JDK 17. Reavaliar AGP 9 quando houver
+  como compilar/testar local ou necessidade concreta.
+- **Canais de release: `latest` × `vX.Y.Z` (A6).** Push na `main`
+  publica na pré-release móvel `latest`, recriada a cada publicação
+  com a tag movida para o commit atual (arquivo de commit anterior
+  nunca sobrevive misturado; janela em que `latest` está parcial ou
+  ausente durante a publicação é aceita e sinalizada nas notas).
+  Tag `v*` publica release imutável: se já existe de outro commit, a
+  publicação falha — nunca `--clobber` numa `vX.Y.Z`. A `v1.0.0`
+  antiga fica como está, histórica, sem receber mais arquivos.
+  Marcador de commit nas notas + comparação de ancestralidade
+  impedem execução velha de sobrescrever `latest` mais novo e o
+  finalizador de afirmar assets de outro commit. `SHA256SUMS` é
+  gerado pelo finalizador baixando os assets publicados (soma do
+  que está lá, não do que o job acha que subiu) e attestation de
+  provenance (SLSA/Sigstore) é gerada para APK e DMG em push.
+  Dispatch manual do CI na `main`/tag republica sem commit novo.
+- **Certificado estável do Mac é opt-in (A5).**
+  `CODESIGN_IDENTITY` no `build-app.sh` (padrão `-`, ad-hoc). Com os
+  secrets `MACOS_CERT_P12_BASE64`/`MACOS_CERT_PASSWORD` (certificado
+  autoassinado de Assinatura de Código criado pelo usuário —
+  passos em `AMBIENTE.md`), o CI importa num keychain temporário,
+  assina com identidade estável e apaga o keychain; firewall e item
+  de login sobrevivem à atualização. Gatekeeper na primeira
+  abertura continua (sem notarização). Sem secrets, ad-hoc como
+  antes; em PR os secrets nunca são injetados.
+- **Lint, detekt, mypy, cobertura e smoke (A4/A11).** Job `agent`
+  roda `mypy painelmac` e `pytest -q` com cobertura/piso vindos do
+  `addopts` do `pyproject.toml` (CI não duplica flags). Job
+  `android` roda `lintDebug` e `detekt` junto dos testes. Novo job
+  `android-smoke` (emulador API 28 x86_64, KVM,
+  `connectedDebugAndroidTest`, só leitura, não publica) gateia o
+  job que publica o APK: app que não sobe na API do Fire HD 8 não
+  chega à release. Custo: minutos em série antes da publicação.
+- **IME não lê texto, travado por grep (A3).** O CI falha se
+  `getTextBeforeCursor|getTextAfterCursor|getExtractedText|
+  getSelectedText` aparecer no pacote do IME — nem em comentário,
+  para a trava não ter exceção. O teclado só cola.
+- **Wrapper versionado + cache (A7).** Workflow manual *Generate
+  Gradle wrapper* gera e commita o wrapper 8.13 (jar binário
+  incluído); CI usa `gradle/actions/wrapper-validation` (jar
+  conferido contra checksums conhecidos) e `setup-gradle` com cache
+  (somente leitura em PR). Gerar wrapper no CI virou só rede de
+  segurança. `distributionSha256Sum` no properties continua
+  pendência opcional (exige o checksum oficial da distribuição;
+  não inventar de memória).
+- **Spec movida e identificadores genéricos (A12).**
+  `PAINEL-MAC-SPEC.md` foi para `docs/PAINEL-MAC-SPEC.md`; nome real
+  do Mac e IP real viraram genéricos (`nome-do-mac.local`,
+  `192.168.1.50`) em README, docs e spec. Exemplos em
+  `contracts/` e testes das outras frentes ficam com elas.
+
+### Pendências manuais da rodada 4
+
+- [ ] Rodar **Generate debug keystore** e **Generate Gradle
+      wrapper** (aba Actions) e depois o CI na `main` — nessa ordem,
+      antes de esperar CI verde/publicação nova.
+- [ ] Desinstalar o app do Fire uma vez, instalar o APK da chave
+      versionada e reparear.
+- [ ] (Opcional) Criar o certificado autoassinado do Mac e
+      cadastrar `MACOS_CERT_*` (passos em `AMBIENTE.md`).
+- [ ] (Opcional) Secrets de assinatura release do Android, se um
+      dia o risco da chave debug pública deixar de ser aceitável.
+- [ ] Branch protection da `main` (Settings → Branches): exigir PR
+      e status checks (`agent`, `android-smoke`, `android`,
+      `macos-app`) e proibir force-push. Atenção: os workflows
+      manuais commitam direto na `main` com o `GITHUB_TOKEN` — se a
+      proteção exigir PR sem exceção, eles param de funcionar; ou
+      rode-os antes de proteger, ou configure bypass para o GitHub
+      Actions, ou aceite gerar chave/wrapper via PR.

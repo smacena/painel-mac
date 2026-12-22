@@ -40,3 +40,26 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM"]
 testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
+# Cobertura mínima do pacote (A11): pytest -q falha abaixo de 80%.
+addopts = "--cov=painelmac --cov-report=term-missing:skip-covered --cov-fail-under=80"
+
+[tool.coverage.run]
+source = ["painelmac"]
+branch = false
+
+[tool.mypy]
+python_version = "3.11"
+files = "painelmac"
+warn_unused_ignores = true
+warn_redundant_casts = true
+warn_unused_configs = true
+no_implicit_optional = true
+check_untyped_defs = true
+disallow_untyped_calls = false
+strict_optional = true
+
+# Bibliotecas sem stubs (psutil/qrcode) e pyobjc (só existe no macOS):
+# ignora só o import delas, não o restante do código.
+[[tool.mypy.overrides]]
+module = ["psutil", "qrcode", "AppKit"]
+ignore_missing_imports = true

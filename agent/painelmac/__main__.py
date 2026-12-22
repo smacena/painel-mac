@@ -1,6 +1,6 @@
 """Linha de comando ``painelmac`` (seções 5.1, 6.9, 6.10, 9.1 e 17).
 
-Comandos: run [--demo --demo-seed --port], pair, devices [revoke id|--all],
+Comandos: run [--demo --demo-seed --port --bind], pair, devices [revoke id|--all],
 clipboard on/off/status/clear, clipboard images on/off, tls on/off/status/
 regen, status, diagnose.
 
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import ipaddress
 import json
 import logging
 import logging.handlers
@@ -33,7 +34,15 @@ import urllib.request
 from pathlib import Path
 
 from . import __version__
-from .config import Config, config_path, ensure_home, home_dir, load_config, modify_config
+from .config import (
+    Config,
+    _as_bind,
+    config_path,
+    ensure_home,
+    home_dir,
+    load_config,
+    modify_config,
+)
 from .devices import DeviceStore, PairingManager
 from .pairing import local_ip, print_pairing
 from .server import CLEAR_REQUEST_FILE, create_app
@@ -117,7 +126,7 @@ class SensitiveQueryFilter(logging.Filter):
 class PrivateRotatingFileHandler(logging.handlers.RotatingFileHandler):
     """Rotação que nasce 0600 (o padrão nasce 0644 conforme o umask)."""
 
-    def _open(self):  # type: ignore[override]
+    def _open(self):
         fd = os.open(
             self.baseFilename,
             os.O_WRONLY | os.O_CREAT | os.O_APPEND,
@@ -188,11 +197,32 @@ def _restart_hint() -> None:
 _HTTP_JSON_MAX_BYTES = 64 * 1024
 
 
+def _is_loopback_host(hostname: str | None) -> bool:
+    if hostname is None:
+        return False
+    if hostname.rstrip(".").lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
+
+
 def _http_json(url: str, token: str | None = None, method: str = "GET") -> dict | None:
     request = urllib.request.Request(url, method=method)
     if token:
         request.add_header("Authorization", f"Bearer {token}")
-    context = ssl._create_unverified_context() if url.startswith("https") else None
+    # Certificado autoassinado do agente local: sem verificação SÓ para
+    # loopback (127.0.0.1, localhost, ::1). Host externo usa o contexto
+    # padrão do urllib (verificação ligada) — nunca o inseguro (A13).
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url)
+    context = (
+        ssl._create_unverified_context()
+        if parts.scheme == "https" and _is_loopback_host(parts.hostname)
+        else None
+    )
     try:
         with urllib.request.urlopen(request, timeout=3, context=context) as response:
             body = response.read(_HTTP_JSON_MAX_BYTES + 1)
@@ -281,7 +311,7 @@ def uvicorn_kwargs(config: Config) -> dict:
     impede forjar o IP do cliente (rate limit) via X-Forwarded-For.
     """
     kwargs: dict = {
-        "host": "0.0.0.0",
+        "host": config.bind,
         "port": config.port,
         "log_level": "info",
         "access_log": False,
@@ -412,6 +442,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.port is not None and not 1 <= args.port <= 65535:
         print(f"Porta inválida: {args.port} (use 1-65535).", file=sys.stderr)
         return 2
+    bind = getattr(args, "bind", None)
+    if bind is not None and _as_bind(bind, default="") != bind.strip():
+        print(f"Endereço de escuta inválido: {bind!r}.", file=sys.stderr)
+        return 2
     demo_home = prepare_demo_env() if args.demo else None
     setup_logging()
     config = load_config()
@@ -422,10 +456,18 @@ def cmd_run(args: argparse.Namespace) -> int:
         config.tls.enabled = False
         if args.port:
             config.port = args.port
-    elif args.port:
+        if bind:
+            config.bind = bind
+    elif args.port or bind:
         # Persiste para pair/status/clipboard (outro processo) usarem a
-        # mesma porta deste agente, relendo dentro da trava.
-        config = modify_config(lambda cfg: setattr(cfg, "port", args.port))
+        # mesma porta/endereço deste agente, relendo dentro da trava.
+        def _apply_run_overrides(cfg: Config) -> None:
+            if args.port:
+                cfg.port = args.port
+            if bind:
+                cfg.bind = bind
+
+        config = modify_config(_apply_run_overrides)
     collector = None
     if args.demo:
         from .demo import DemoCollector
@@ -457,7 +499,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         )
     else:
         print("Para parear um aparelho, rode em outro terminal: painelmac pair")
-    logger.info("Agente iniciado na porta %d (demo=%s).", config.port, bool(args.demo))
+    logger.info(
+        "Agente iniciado em %s:%d (demo=%s).", config.bind, config.port, bool(args.demo)
+    )
     if config.tls.enabled:
         from . import tls
 
@@ -589,7 +633,7 @@ def cmd_tls(args: argparse.Namespace) -> int:
 
     config = load_config()
     if args.action == "on":
-        fingerprint = tls.ensure_certificate()
+        fingerprint: str | None = tls.ensure_certificate()
         modify_config(lambda cfg: setattr(cfg.tls, "enabled", True))
         print("HTTPS LIGADO (o agente deixa de atender HTTP simples na mesma porta).")
         print(f"Fingerprint do certificado (SHA-256): {fingerprint}")
@@ -696,6 +740,9 @@ def build_parser() -> argparse.ArgumentParser:
                      help="seed do modo demonstração (sequência repetível)")
     run.add_argument("--port", type=_valid_port, default=None,
                      help="porta 1-65535 (padrão: a da configuração)")
+    run.add_argument("--bind", default=None, metavar="ENDEREÇO",
+                     help="endereço de escuta (padrão: o da configuração, "
+                          "0.0.0.0; use 127.0.0.1 para só este Mac)")
     run.set_defaults(func=cmd_run)
 
     pair = sub.add_parser("pair", help="mostra código de pareamento (5 min, uso único) e QR")

@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import ipaddress
 import json
 import logging
 import math
 import os
+import re
 import socket
 import tempfile
 import threading
@@ -44,6 +46,7 @@ DEFAULT_IGNORED_APPS = [
 ]
 
 DEFAULT_PORT = 8765
+DEFAULT_BIND = "0.0.0.0"
 
 
 def home_dir() -> Path:
@@ -280,6 +283,28 @@ def _as_port(value: Any, default: int = DEFAULT_PORT) -> int:
     return value if 1 <= value <= 65535 else default
 
 
+def _as_bind(value: Any, default: str = DEFAULT_BIND) -> str:
+    """Endereço de escuta: IP literal ou nome de host simples; resto cai no padrão.
+
+    Sem espaços, ``/`` ou ``:`` solto (IPv6 literal é aceito como veio):
+    um bind inválido no config.json não pode derrubar a subida do agente.
+    """
+    if not isinstance(value, str):
+        return default
+    candidate = value.strip()
+    if not candidate or len(candidate) > 253 or any(ch.isspace() for ch in candidate):
+        return default
+    try:
+        ipaddress.ip_address(candidate)
+        return candidate
+    except ValueError:
+        pass
+    hostname = re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?", candidate)
+    if hostname and ".." not in candidate:
+        return candidate
+    return default
+
+
 def _as_dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
@@ -347,6 +372,7 @@ class TlsConfig:
 @dataclass
 class Config:
     port: int = DEFAULT_PORT
+    bind: str = DEFAULT_BIND
     interval_seconds: float = 1.0
     idle_interval_seconds: float = 5.0
     history_seconds: int = 3600
@@ -367,6 +393,7 @@ class Config:
             )[:64].strip()
         return cls(
             port=_as_port(data.get("port")),
+            bind=_as_bind(data.get("bind")),
             interval_seconds=_as_float(data.get("interval_seconds"), 1.0, 0.2, 60.0),
             idle_interval_seconds=_as_float(
                 data.get("idle_interval_seconds"), 5.0, 0.5, 300.0

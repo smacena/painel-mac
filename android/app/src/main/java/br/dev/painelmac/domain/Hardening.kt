@@ -107,24 +107,6 @@ object WidgetFreshness {
         ((nowMs - updatedAtMs) / 60_000L).coerceAtLeast(0L)
 }
 
-object TextEditing {
-    /**
-     * Quantos code units o backspace deve apagar antes do cursor: 2 para
-     * par de surrogates (emoji), 1 caso contrário. [beforeCursor] é o
-     * trecho imediatamente antes do cursor (pode ser null/vazio).
-     */
-    fun backspaceLength(beforeCursor: CharSequence?): Int {
-        if (beforeCursor.isNullOrEmpty()) return 1
-        val last = beforeCursor[beforeCursor.length - 1]
-        if (last.isLowSurrogate() && beforeCursor.length >= 2 &&
-            beforeCursor[beforeCursor.length - 2].isHighSurrogate()
-        ) {
-            return 2
-        }
-        return 1
-    }
-}
-
 object SettingsRetryPolicy {
     /**
      * Backoff do fluxo de configurações após erro de IO: 1, 2, 4, 8, 16,

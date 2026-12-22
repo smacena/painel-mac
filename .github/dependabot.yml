@@ -8,6 +8,13 @@ updates:
     directory: /android
     schedule:
       interval: weekly
+    # AndroidX sobe junto (BOM/core/activity/lifecycle/navigation/
+    # datastore/camerax/glance/work/test): um PR só, sem combinação
+    # intermediária incompatível entre eles.
+    groups:
+      androidx:
+        patterns:
+          - "androidx.*"
   - package-ecosystem: github-actions
     directory: /
     schedule:

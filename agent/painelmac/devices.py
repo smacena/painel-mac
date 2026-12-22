@@ -17,6 +17,7 @@ import re
 import secrets
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,7 +37,9 @@ from .security import hash_token, token_matches
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # sem 0, O, 1, I
 CODE_LENGTH = 8
 CODE_TTL_SECONDS = 300.0
-CODE_MAX_ERRORS = 5
+CODE_MAX_ERRORS = 5  # erros por IP (em memória): bloqueia só aquele IP
+CODE_MAX_GLOBAL_ERRORS = 25  # erros somados (em disco): invalidam o código
+CODE_IP_ERROR_MAX_ENTRIES = 1024  # teto do mapa IP->erros (despejo do mais velho)
 MAX_DEVICES = 10
 LAST_SEEN_MIN_INTERVAL = 60.0
 
@@ -302,11 +305,25 @@ class DeviceStore:
 
 
 class PairingManager:
-    """Código de uso único em ``pairing.json`` (hash + expiração + erros)."""
+    """Código de uso único em ``pairing.json`` (hash + expiração + erros).
+
+    Erros são contados em duas camadas (auditoria A10): por IP, em
+    memória — 5 erros bloqueiam só aquele IP, sem invalidar o código
+    para os outros aparelhos da casa — e no total, em disco
+    (``attempts``) — 25 erros somados invalidam o código. Tentativa de
+    IP já bloqueado não incrementa o contador global: um atacante não
+    queima o orçamento dos demais repetindo o erro do mesmo endereço.
+    O mapa por IP tem teto de entradas com despejo do mais velho, para
+    flood de IPs distintos não vazar memória (o teto global em disco
+    continua valendo mesmo com despejo).
+    """
 
     def __init__(self, base: Path | None = None) -> None:
         self._base = base
         self._lock = threading.RLock()
+        # (hash do código, IP) -> erros; chavear pelo hash faz código novo
+        # (criado por outro processo) nascer sem herdar bloqueios do velho.
+        self._ip_errors: OrderedDict[tuple[str, str], int] = OrderedDict()
 
     @property
     def path(self) -> Path:
@@ -322,6 +339,8 @@ class PairingManager:
         durar a sessão de teste, não 5 minutos.
         """
         moment = time.time() if now is None else now
+        with self._lock:
+            self._ip_errors.clear()
         code = generate_code()
         expires_at = moment + ttl_seconds
         with self._lock, file_lock(self.path):
@@ -335,10 +354,24 @@ class PairingManager:
             )
         return code, expires_at
 
-    def verify_and_consume(self, code: str, now: float | None = None) -> bool:
-        """Confere o código: uso único, 5 min, 5 erros invalidam."""
+    def _forget_code_locked(self, code_hash: object) -> None:
+        if isinstance(code_hash, str):
+            for key in [k for k in self._ip_errors if k[0] == code_hash]:
+                del self._ip_errors[key]
+
+    def verify_and_consume(
+        self, code: str, now: float | None = None, ip: str | None = None
+    ) -> bool:
+        """Confere o código: uso único, 5 min, erros por IP e no total.
+
+        ``ip`` identifica a origem para o bloqueio por IP; sem ele todas
+        as tentativas caem no mesmo balde (uso interno/testes). Devolve
+        só ``bool``: IP bloqueado recebe o mesmo 401 de código inválido,
+        sem vazar o estado do bloqueio nem mudar o contrato da API.
+        """
         moment = time.time() if now is None else now
         normalized = normalize_code(code)
+        origin = ip or ""
         with self._lock, file_lock(self.path):
             data = read_json(self.path, None)
             if not isinstance(data, dict):
@@ -350,24 +383,41 @@ class PairingManager:
                 or not math.isfinite(float(expires_at))
                 or moment > float(expires_at)
             ):
+                self._forget_code_locked(data.get("code_hash"))
                 self.path.unlink(missing_ok=True)
                 return False
             code_hash = data.get("code_hash", "")
+            raw_attempts = data.get("attempts", 0)
+            if isinstance(raw_attempts, bool) or not isinstance(
+                raw_attempts, int | float
+            ) or not math.isfinite(float(raw_attempts)):
+                # Contador adulterado: invalida (não confia no arquivo).
+                self._forget_code_locked(code_hash)
+                self.path.unlink(missing_ok=True)
+                return False
+            if int(raw_attempts) >= CODE_MAX_GLOBAL_ERRORS:
+                self._forget_code_locked(code_hash)
+                self.path.unlink(missing_ok=True)
+                return False
+            ip_key = (code_hash if isinstance(code_hash, str) else "", origin)
+            if self._ip_errors.get(ip_key, 0) >= CODE_MAX_ERRORS:
+                return False  # só este IP bloqueado; código segue válido
             if (
                 len(normalized) == CODE_LENGTH
                 and isinstance(code_hash, str)
                 and token_matches(normalized, code_hash)
             ):
+                self._forget_code_locked(code_hash)
                 self.path.unlink(missing_ok=True)  # uso único
                 return True
-            raw_attempts = data.get("attempts", 0)
-            if isinstance(raw_attempts, bool) or not isinstance(
-                raw_attempts, int | float
-            ) or not math.isfinite(float(raw_attempts)):
-                attempts = CODE_MAX_ERRORS  # contador adulterado: invalida
-            else:
-                attempts = max(0, int(raw_attempts)) + 1
-            if attempts >= CODE_MAX_ERRORS:
+            attempts = max(0, int(raw_attempts)) + 1
+            errors = self._ip_errors.get(ip_key, 0) + 1
+            self._ip_errors[ip_key] = errors
+            self._ip_errors.move_to_end(ip_key)
+            while len(self._ip_errors) > CODE_IP_ERROR_MAX_ENTRIES:
+                self._ip_errors.popitem(last=False)  # despeja o mais velho
+            if attempts >= CODE_MAX_GLOBAL_ERRORS:
+                self._forget_code_locked(code_hash)
                 self.path.unlink(missing_ok=True)
             else:
                 data["attempts"] = attempts

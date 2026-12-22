@@ -10,8 +10,13 @@
 #
 # Requisitos no Mac: Xcode (swiftc, iconutil, codesign, hdiutil) e Python
 # 3.11–3.13 para o PyInstaller. No CI roda no runner macos-15.
-# Assinatura é ad-hoc (sem conta paga da Apple): na primeira abertura o
-# usuário libera em Ajustes → Privacidade e Segurança → Abrir Mesmo Assim.
+# Assinatura: CODESIGN_IDENTITY define a identidade do codesign; o
+# padrão "-" é ad-hoc (sem conta paga da Apple). Com um certificado
+# autoassinado estável (secrets no CI — docs/AMBIENTE.md), a
+# identidade do app para de mudar a cada build e firewall/item de
+# login sobrevivem à atualização. Nos dois casos, sem notarização, a
+# primeira abertura o usuário libera em Ajustes → Privacidade e
+# Segurança → Abrir Mesmo Assim.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -19,6 +24,7 @@ APP_DIR="$ROOT/macos-app"
 DIST="$APP_DIR/dist"
 APP="$DIST/PainelMac.app"
 VERSION="${PAINELMAC_VERSION:-1.0.0}"
+CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 PYINSTALLER_VERSION="6.11.1"
 SKIP_AGENT=0
 MAKE_DMG=1
@@ -77,7 +83,11 @@ if [ "$DRY_RUN" = 1 ]; then
   echo "  2. swiftc: macos-app/Sources/PainelMacMenuBar/main.swift"
   echo "     -> PainelMac.app/Contents/MacOS/PainelMac (arm64, macOS 13+)"
   echo "  3. Ícone: generate_icon.py + iconutil -> AppIcon.icns"
-  echo "  4. Bundle: Info.plist + Resources/agent/ + codesign ad-hoc"
+  if [ "$CODESIGN_IDENTITY" = "-" ]; then
+    echo "  4. Bundle: Info.plist + Resources/agent/ + codesign ad-hoc"
+  else
+    echo "  4. Bundle: Info.plist + Resources/agent/ + codesign ($CODESIGN_IDENTITY)"
+  fi
   echo "  5. DMG: hdiutil -> macos-app/dist/PainelMac.dmg"
   for f in \
     "$APP_DIR/Sources/PainelMacMenuBar/main.swift" \
@@ -234,7 +244,7 @@ iconutil -c icns "$DIST/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icn
 }
 write_info_plist "$APP/Contents/Info.plist"
 
-# 4) Assinatura ad-hoc --------------------------------------------------------
+# 4) Assinatura (ad-hoc ou certificado estável) ------------------------------
 # Assina de dentro para fora, por profundidade decrescente: primeiro os
 # arquivos Mach-O mais fundos do agente (executáveis, .dylib, .so),
 # depois os bundles .framework/.app internos (assinar um Mach-O dentro
@@ -245,18 +255,18 @@ write_info_plist "$APP/Contents/Info.plist"
 # trava: se a ordem quebrar algum selo, o build falha aqui.
 while IFS= read -r file; do
   if file -b "$file" | grep -q "Mach-O"; then
-    codesign --force --sign - "$file"
+    codesign --force --sign "$CODESIGN_IDENTITY" "$file"
   fi
 done < <(find "$APP/Contents/Resources/agent" -type f \
   | awk -F/ '{print NF, $0}' | sort -rn | cut -d' ' -f2-)
 while IFS= read -r bundle; do
   [ -n "$bundle" ] || continue
-  codesign --force --sign - "$bundle"
+  codesign --force --sign "$CODESIGN_IDENTITY" "$bundle"
 done < <(find "$APP/Contents/Resources/agent" -type d \
   \( -name "*.framework" -o -name "*.app" \) \
   | awk -F/ '{print NF, $0}' | sort -rn | cut -d' ' -f2-)
-codesign --force --sign - "$APP/Contents/MacOS/PainelMac"
-codesign --force --sign - "$APP"
+codesign --force --sign "$CODESIGN_IDENTITY" "$APP/Contents/MacOS/PainelMac"
+codesign --force --sign "$CODESIGN_IDENTITY" "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
 
 echo "App pronto: $APP"

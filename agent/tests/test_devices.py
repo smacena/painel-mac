@@ -1,8 +1,13 @@
 """Testes de dispositivos/pareamento (seções 7.11, 8.8 e 13.1)."""
 
 import json
+import os
+import threading
+from unittest.mock import patch
 
 import pytest
+from conftest import make_app, pair_token
+from fastapi.testclient import TestClient
 
 from painelmac.devices import (
     CODE_ALPHABET,
@@ -119,3 +124,193 @@ def test_device_limit_10(tmp_path):
         store.add_device(f"Aparelho {index}", now=1000.0)
     with pytest.raises(DeviceLimitError):
         store.add_device("Décimo primeiro", now=1000.0)
+
+
+# ---------------------------------------------------------- auditoria A10
+def test_code_errors_block_only_the_ip(tmp_path):
+    """5 erros do IP A bloqueiam só A; o código segue válido para B."""
+    pairing = PairingManager(base=tmp_path)
+    code, _ = pairing.create_code(now=1000.0)
+    for _ in range(5):
+        assert pairing.verify_and_consume(
+            "AAAA-AAAA", now=1010.0, ip="192.0.2.1"
+        ) is False
+    # Nem o código certo entra pelo IP bloqueado (401 no /pair)...
+    assert pairing.verify_and_consume(code, now=1020.0, ip="192.0.2.1") is False
+    # ...mas outro IP pareia normalmente, e o uso continua único.
+    assert pairing.verify_and_consume(code, now=1020.0, ip="192.0.2.2") is True
+    assert pairing.verify_and_consume(code, now=1030.0, ip="192.0.2.3") is False
+
+
+def test_blocked_ip_does_not_burn_global_budget(tmp_path):
+    """Repetir o erro já bloqueado não invalida o código para os outros."""
+    pairing = PairingManager(base=tmp_path)
+    code, _ = pairing.create_code(now=1000.0)
+    for _ in range(40):
+        assert pairing.verify_and_consume(
+            "AAAA-AAAA", now=1010.0, ip="192.0.2.1"
+        ) is False
+    assert pairing.verify_and_consume(code, now=1020.0, ip="192.0.2.2") is True
+
+
+def test_code_invalidated_after_25_global_errors(tmp_path):
+    """25 erros somados (5 IPs x 5) invalidam para todo mundo."""
+    pairing = PairingManager(base=tmp_path)
+    code, _ = pairing.create_code(now=1000.0)
+    for index in range(5):
+        for _ in range(5):
+            assert pairing.verify_and_consume(
+                "AAAA-AAAA", now=1010.0, ip=f"192.0.2.{index + 1}"
+            ) is False
+    assert not (tmp_path / "pairing.json").exists()
+    assert pairing.verify_and_consume(code, now=1020.0, ip="192.0.2.99") is False
+
+
+def test_code_survives_24_global_errors(tmp_path):
+    pairing = PairingManager(base=tmp_path)
+    code, _ = pairing.create_code(now=1000.0)
+    for index in range(4):
+        for _ in range(5):
+            pairing.verify_and_consume("AAAA-AAAA", now=1010.0, ip=f"192.0.2.{index}")
+    for _ in range(4):
+        pairing.verify_and_consume("AAAA-AAAA", now=1010.0, ip="192.0.2.50")
+    assert pairing.verify_and_consume(code, now=1020.0, ip="192.0.2.99") is True
+
+
+def test_ip_error_map_has_entry_cap(tmp_path):
+    """Mapa por IP tem teto com despejo do mais velho (sem vazar memória)."""
+    from painelmac.devices import CODE_IP_ERROR_MAX_ENTRIES
+
+    pairing = PairingManager(base=tmp_path)
+    code, _ = pairing.create_code(now=1000.0)
+    for index in range(CODE_IP_ERROR_MAX_ENTRIES):
+        pairing._ip_errors[(f"hash-velho-{index}", "192.0.2.1")] = 1
+    assert pairing.verify_and_consume(
+        "AAAA-AAAA", now=1010.0, ip="192.0.2.2"
+    ) is False
+    assert len(pairing._ip_errors) <= CODE_IP_ERROR_MAX_ENTRIES
+    assert ("hash-velho-0", "192.0.2.1") not in pairing._ip_errors
+    assert pairing.verify_and_consume(code, now=1020.0, ip="192.0.2.3") is True
+
+
+def test_tampered_attempts_counter_invalidates(tmp_path):
+    pairing = PairingManager(base=tmp_path)
+    code, _ = pairing.create_code(now=1000.0)
+    data = json.loads((tmp_path / "pairing.json").read_text(encoding="utf-8"))
+    data["attempts"] = "zero"
+    (tmp_path / "pairing.json").write_text(json.dumps(data), encoding="utf-8")
+    assert pairing.verify_and_consume(code, now=1010.0, ip="192.0.2.1") is False
+    assert not (tmp_path / "pairing.json").exists()
+
+
+# ------------------------------------------- regressões das auditorias
+# (movidas de test_regressions*.py, reagrupadas por módulo — A14)
+
+
+def test_devices_concurrent_adds_no_lost_update(tmp_path):
+    def add(index):
+        DeviceStore(base=tmp_path).add_device(f"Aparelho {index}")
+
+    threads = [threading.Thread(target=add, args=(i,)) for i in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    devices = DeviceStore(base=tmp_path).list_devices()
+    assert len(devices) == 8
+    assert len({d.device_id for d in devices}) == 8
+    assert all(len(d.device_id) == len("d_") + 12 for d in devices)  # item 24
+
+
+# --------------------------------------------------------------- item 17
+def test_device_limit_checked_before_consuming_code(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch)
+    store = DeviceStore()
+    devices = [store.add_device(f"Aparelho {i}")[0] for i in range(10)]
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        code, _ = PairingManager().create_code()
+        full = client.post("/api/v1/pair",
+                           json={"code": code, "device_name": "Novo"})
+        assert full.status_code == 409
+        assert full.json()["error"]["code"] == "device_limit"
+        # O código NÃO foi consumido: revogando um, o mesmo código funciona.
+        assert store.revoke(devices[0].device_id)
+        ok = client.post("/api/v1/pair",
+                         json={"code": code, "device_name": "Novo"})
+        assert ok.status_code == 200
+
+
+def test_add_device_save_failure_no_ghost(tmp_path, monkeypatch):
+    store = DeviceStore(base=tmp_path)
+    store.add_device("Um")
+    with patch("painelmac.devices.write_private_json",
+               side_effect=OSError("disco cheio")), pytest.raises(OSError):
+        store.add_device("Fantasma")
+    assert [d.name for d in store.list_devices()] == ["Um"]
+
+
+# --------------------------------------------------------------- item 20
+def test_pair_full_counts_rate_limit(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch)
+    store = DeviceStore()
+    for index in range(10):
+        store.add_device(f"Aparelho {index}")
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        code, _ = PairingManager().create_code()
+        response = client.post("/api/v1/pair",
+                               json={"code": code, "device_name": "Novo"})
+        assert response.status_code == 409
+    limiter = app.state.painelmac.rate_limiter
+    assert sum(len(f) for f in limiter._failures.values()) == 1
+
+
+def test_devices_cache_detects_inplace_rewrite(tmp_path):
+    store = DeviceStore(base=tmp_path)
+    device, _token = store.add_device("Um")
+    assert store.exists(device.device_id)
+    path = tmp_path / "devices.json"
+    stat_before = path.stat()
+    raw = path.read_bytes().replace(b'"Um"', b'"Do"')  # mesmo tamanho
+    assert len(raw) == stat_before.st_size
+    with path.open("r+b") as handle:  # mesmo inode
+        handle.write(raw)
+    os.utime(path, ns=(stat_before.st_atime_ns, stat_before.st_mtime_ns))
+    assert store.list_devices()[0].name == "Do"  # hash detecta a troca
+
+
+def test_pairing_code_custom_ttl(tmp_path, monkeypatch):
+    monkeypatch.setenv("PAINELMAC_HOME", str(tmp_path))
+    _code, expires = PairingManager().create_code(now=1000.0, ttl_seconds=3600)
+    assert expires == 4600.0
+
+
+def test_surrogates_in_pairing_do_not_500(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch)
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        # Código/nome com surrogate: rejeitado limpo (401/422), nunca 500.
+        for payload in (
+            b'{"code": "\\ud800abc", "device_name": "Teste"}',
+            b'{"code": "ABCD-EFGH", "device_name": "Fire \\ud800 HD"}',
+            b'{"code": "ABCD-EFGH", "device_name": "\\ud800"}',
+        ):
+            response = client.post(
+                "/api/v1/pair", content=payload,
+                headers={"Content-Type": "application/json"},
+            )
+            assert response.status_code in (401, 422), response.text
+        # Pareamento normal segue funcionando depois.
+        assert pair_token(client)
+    # devices.json com surrogate no nome: lê, lista e grava sem explodir.
+    from painelmac.devices import DeviceStore
+    from painelmac.security import hash_token
+
+    (tmp_path / "devices.json").write_bytes(
+        b'[{"device_id": "d_x", "name": "Fire \\ud800", "token_hash": "'
+        + hash_token("token").encode()
+        + b'", "created_at": "2026-01-01T00:00:00Z", "last_seen": null}]'
+    )
+    store = DeviceStore()
+    devices = store.list_devices()
+    assert len(devices) == 1 and "\ud800" not in devices[0].name
+    store.add_device("Novo aparelho")
+    (tmp_path / "devices.json").read_bytes().decode("utf-8")

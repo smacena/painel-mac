@@ -153,3 +153,206 @@ class AlertEngineTest {
         )
     }
 }
+
+class AlertQuietBackOnlineTest {
+
+    private fun sample(atMs: Long, connected: Boolean) = AlertSample(
+        timestampMs = atMs,
+        cpuPercent = 10.0,
+        memoryPercent = 10.0,
+        swapPercent = 0.0,
+        diskPercent = 10.0,
+        batteryPercent = 90,
+        batteryPlugged = true,
+        connected = connected,
+    )
+
+    @Test
+    fun `horario silencioso tambem cala o voltou`() {
+        val engine = AlertEngine(AlertConfig(offlineEnabled = true))
+        engine.evaluate(sample(0, connected = true), quiet = false)
+        engine.evaluate(sample(1_000, connected = false), quiet = false)
+        val offline = engine.evaluate(
+            sample(1_000 + AlertEngine.OFFLINE_MIN_MS, connected = false),
+            quiet = false,
+        )
+        assertEquals(listOf(AlertType.OFFLINE), offline.map { it.type })
+        // Voltou durante o silêncio: nenhum evento, e sem atraso depois.
+        val backQuiet = engine.evaluate(
+            sample(400_000, connected = true), quiet = true,
+        )
+        assertTrue(backQuiet.none { it.type == AlertType.BACK_ONLINE })
+        val backLater = engine.evaluate(
+            sample(500_000, connected = true), quiet = false,
+        )
+        assertTrue(backLater.none { it.type == AlertType.BACK_ONLINE })
+    }
+
+    @Test
+    fun `voltou fora do silencio notifica`() {
+        val engine = AlertEngine(AlertConfig(offlineEnabled = true))
+        engine.evaluate(sample(0, connected = true), quiet = false)
+        engine.evaluate(sample(1_000, connected = false), quiet = false)
+        engine.evaluate(
+            sample(1_000 + AlertEngine.OFFLINE_MIN_MS, connected = false),
+            quiet = false,
+        )
+        val back = engine.evaluate(sample(400_000, connected = true), false)
+        assertEquals(listOf(AlertType.BACK_ONLINE), back.map { it.type })
+    }
+}
+
+class AlertReactivationTest {
+
+    private fun sample(atMs: Long, cpu: Double = 95.0) = AlertSample(
+        timestampMs = atMs,
+        cpuPercent = cpu,
+        memoryPercent = 10.0,
+        swapPercent = 0.0,
+        diskPercent = 10.0,
+        batteryPercent = 90,
+        batteryPlugged = true,
+        connected = true,
+    )
+
+    @Test
+    fun `desligar e religar zera o tempo acumulado`() {
+        val engine = AlertEngine(AlertConfig(enabled = true))
+        engine.evaluate(sample(0), quiet = false)
+        engine.updateConfig(AlertConfig(enabled = false))
+        engine.updateConfig(AlertConfig(enabled = true))
+        // Sem reset, 61 s após o início dispararia de imediato.
+        val events = engine.evaluate(
+            sample(AlertEngine.CPU_MIN_MS + 1_000), quiet = false,
+        )
+        assertTrue(events.none { it.type == AlertType.CPU })
+        val later = engine.evaluate(
+            sample(2 * AlertEngine.CPU_MIN_MS + 1_000), quiet = false,
+        )
+        assertTrue(later.any { it.type == AlertType.CPU })
+    }
+
+    @Test
+    fun `amostra NaN nao dispara nem trava`() {
+        val engine = AlertEngine(AlertConfig(enabled = true))
+        val events = engine.evaluate(
+            sample(0, cpu = Double.NaN), quiet = false,
+        )
+        assertTrue(events.isEmpty())
+        val later = engine.evaluate(
+            sample(AlertEngine.CPU_MIN_MS + 1_000, cpu = Double.NaN),
+            quiet = false,
+        )
+        assertTrue(later.isEmpty())
+    }
+}
+
+class AlertThresholdsTest {
+
+    @Test
+    fun `threshold corrompido fora da faixa e clampado`() {
+        val clamped = AlertThresholds.clamp(
+            AlertConfig(
+                cpuThreshold = 1_000.0,
+                memoryThreshold = -5.0,
+                swapThreshold = Double.NaN,
+                diskThreshold = 100.0,
+                batteryThreshold = 90.0,
+            ),
+        )
+        assertEquals(100.0, clamped.cpuThreshold, 0.0)
+        assertEquals(50.0, clamped.memoryThreshold, 0.0)
+        assertEquals(80.0, clamped.swapThreshold, 0.0)
+        assertEquals(99.0, clamped.diskThreshold, 0.0)
+        assertEquals(50.0, clamped.batteryThreshold, 0.0)
+    }
+
+    @Test
+    fun `threshold valido intacto`() {
+        val config = AlertConfig(cpuThreshold = 75.0, batteryThreshold = 15.0)
+        assertEquals(config, AlertThresholds.clamp(config))
+    }
+}
+
+class AlertGraceTest {
+
+    private fun sample(
+        atMs: Long,
+        cpu: Double = 10.0,
+        disk: Double = 10.0,
+        battery: Int = 90,
+        plugged: Boolean = true,
+    ) = AlertSample(
+        timestampMs = atMs,
+        cpuPercent = cpu,
+        memoryPercent = 10.0,
+        swapPercent = 0.0,
+        diskPercent = disk,
+        batteryPercent = battery,
+        batteryPlugged = plugged,
+        connected = true,
+    )
+
+    @Test
+    fun `mudar threshold de bateria nao dispara na hora`() {
+        val engine = AlertEngine(AlertConfig(batteryThreshold = 20.0))
+        assertTrue(
+            engine.evaluate(
+                sample(0, battery = 30, plugged = false), quiet = false,
+            ).isEmpty(),
+        )
+        engine.updateConfig(AlertConfig(batteryThreshold = 50.0))
+        assertTrue(
+            engine.evaluate(
+                sample(1_000, battery = 30, plugged = false), quiet = false,
+            ).none { it.type == AlertType.BATTERY },
+        )
+        val later = engine.evaluate(
+            sample(
+                1_000 + AlertEngine.GRACE_MS + 1_000,
+                battery = 30,
+                plugged = false,
+            ),
+            quiet = false,
+        )
+        assertTrue(later.any { it.type == AlertType.BATTERY })
+    }
+
+    @Test
+    fun `quiet hours nao dispara atrasado ao acabar`() {
+        val engine = AlertEngine(AlertConfig())
+        engine.evaluate(sample(0, cpu = 95.0), quiet = true)
+        engine.evaluate(sample(120_000, cpu = 95.0), quiet = true)
+        // Silêncio acabou: duração acumulada em silêncio não conta.
+        assertTrue(
+            engine.evaluate(sample(121_000, cpu = 95.0), quiet = false)
+                .none { it.type == AlertType.CPU },
+        )
+        val later = engine.evaluate(
+            sample(120_000 + AlertEngine.GRACE_MS + 1_000, cpu = 95.0),
+            quiet = false,
+        )
+        assertTrue(later.any { it.type == AlertType.CPU })
+    }
+
+    @Test
+    fun `religar alertas nao dispara disco de imediato`() {
+        val engine = AlertEngine(AlertConfig())
+        assertTrue(
+            engine.evaluate(sample(0, disk = 95.0), quiet = false)
+                .any { it.type == AlertType.DISK },
+        )
+        engine.updateConfig(AlertConfig(enabled = false))
+        engine.updateConfig(AlertConfig(enabled = true))
+        assertTrue(
+            engine.evaluate(sample(1_000, disk = 95.0), quiet = false)
+                .none { it.type == AlertType.DISK },
+        )
+        assertTrue(
+            engine.evaluate(
+                sample(1_000 + AlertEngine.GRACE_MS + 1_000, disk = 95.0),
+                quiet = false,
+            ).any { it.type == AlertType.DISK },
+        )
+    }
+}

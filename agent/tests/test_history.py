@@ -2,6 +2,8 @@
 
 import threading
 
+import pytest
+
 from painelmac.demo import DemoCollector
 from painelmac.history import History
 from painelmac.models import HistoryPoint
@@ -72,3 +74,46 @@ def test_thread_safety():
     for thread in threads:
         thread.join()
     assert len(history) == 1000
+
+
+# ------------------------------------------- regressões das auditorias
+# (movidas de test_regressions*.py, reagrupadas por módulo — A14)
+
+
+# --------------------------------------------------------------- item 23
+def test_history_slice_time_buckets_variable_density():
+    history = History(history_seconds=3600)
+    # 60 amostras a 5 s (ocioso) e depois 60 a 1 s (ativo).
+    for index in range(60):
+        history.add_point(
+            HistoryPoint(ts="2026-12-20T15:00:00Z", cpu=10.0, mem=50.0,
+                         swap=0.0, disk=0.0, net_up=0.0, net_down=0.0),
+            epoch=1000.0 + index * 5,
+        )
+    for index in range(60):
+        history.add_point(
+            HistoryPoint(ts="2026-12-20T15:00:00Z", cpu=90.0, mem=50.0,
+                         swap=0.0, disk=0.0, net_up=0.0, net_down=0.0),
+            epoch=1300.0 + index,
+        )
+    interval, points = history.slice(360, max_points=36, now=1359.0)
+    assert len(points) <= 36
+    # Baldes por tempo: largura 10 s; intervalo real próximo disso, e os
+    # pontos iniciais (ociosos) não são esmagados pelos densos.
+    assert 8.0 <= interval <= 12.0
+    assert points[0].cpu == 10.0
+    assert points[-1].cpu == 90.0
+
+
+# --------------------------------------------------------------- item 18
+def test_history_slice_uses_real_span():
+    history = History(history_seconds=3600)
+    for index in range(121):  # 60 s de dados a 0,5 s
+        history.add_point(
+            HistoryPoint(ts="2026-12-20T15:00:00Z", cpu=float(index), mem=50.0,
+                         swap=0.0, disk=0.0, net_up=0.0, net_down=0.0),
+            epoch=1000.0 + index * 0.5,
+        )
+    interval, points = history.slice(3600, max_points=60, now=1060.0)
+    assert len(points) >= 55  # janela maior que os dados não esmaga
+    assert interval == pytest.approx(1.0, abs=0.2)

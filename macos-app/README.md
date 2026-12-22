@@ -9,7 +9,9 @@ serviço sem app.
 
 ## Instalar (usuário)
 
-1. Baixe o `PainelMac.dmg` da release `v1.0.0` do repositório.
+1. Baixe o `PainelMac.dmg` da release `latest` do repositório (build
+   mais novo da `main`; para versão fixa, uma release `vX.Y.Z`). A
+   `v1.0.0` antiga é histórica e não recebe mais arquivos.
 2. Abra o DMG e **arraste o PainelMac para a pasta Aplicativos**.
    Não rode o app de dentro do DMG nem da pasta Downloads: o macOS
    executa apps baixados de um caminho temporário aleatório
@@ -77,22 +79,29 @@ geraria um agente Intel que não roda no M1) e o venv de build
 o ícone é desenhado por código com o Python do venv
 (`generate_icon.py` + `iconutil`; se o ícone não gerar, o build
 falha), o bundle é montado com `Info.plist` gerado via `plistlib`
-(incluindo `NSBonjourServices: _painelmac._tcp`) e assinado **ad-hoc**
-(`codesign -s -`, só nos arquivos Mach-O, com
+(incluindo `NSBonjourServices: _painelmac._tcp`) e assinado com a identidade de
+`CODESIGN_IDENTITY` (padrão `-`, ad-hoc; no CI, o certificado
+estável dos secrets quando configurado — só nos arquivos Mach-O, com
 `codesign --verify --deep --strict` no fim), e o DMG é criado com
 `hdiutil` (app + atalho para Aplicativos).
 
 ## Assinatura, identidade e Gatekeeper
 
-Sem conta paga da Apple não há notarização nem Developer ID: a
-assinatura é **ad-hoc**. Consequências práticas:
+Sem conta paga da Apple não há notarização nem Developer ID. A
+assinatura é **ad-hoc** por padrão, ou com um **certificado
+autoassinado estável** quando os secrets `MACOS_CERT_P12_BASE64` /
+`MACOS_CERT_PASSWORD` estão configurados no CI (como criar:
+[`../docs/AMBIENTE.md`](../docs/AMBIENTE.md)). Consequências práticas:
 
-- Na primeira abertura o macOS bloqueia; libere uma vez em **Ajustes
-  do Sistema → Privacidade e Segurança → Abrir Mesmo Assim**.
-- A identidade do app para o sistema é o hash da assinatura ad-hoc,
-  que muda a cada build. Por isso cada DMG novo pode pedir a
-  liberação do Gatekeeper de novo e pode fazer o firewall perguntar
-  outra vez. Não é defeito do download.
+- Na primeira abertura o macOS bloqueia nos dois casos (sem
+  notarização); libere uma vez em **Ajustes do Sistema → Privacidade
+  e Segurança → Abrir Mesmo Assim**.
+- Com o certificado estável, a identidade do app para o sistema é a
+  mesma em todo build: atualizações mantêm a liberação do firewall
+  e o item de início no login, sem reperguntar.
+- Ad-hoc, a identidade é o hash da assinatura, que muda a cada
+  build: cada DMG novo pode pedir a liberação do Gatekeeper de novo
+  e fazer o firewall perguntar outra vez. Não é defeito do download.
 - Saída alternativa, se o botão "Abrir Mesmo Assim" não aparecer:
   remover o atributo de quarentena no Terminal —
 
@@ -111,4 +120,4 @@ assinatura é **ad-hoc**. Consequências práticas:
 | `agent_entry.py` | Entrada da CLI embutida (mesma `painelmac`) |
 | `painelmac-agent.spec` | Receita do PyInstaller (onedir, web embutida) |
 | `generate_icon.py` | Ícone desenhado com Pillow |
-| `build-app.sh` | Monta `.app` e `.dmg` |
+| `build-app.sh` | Monta `.app` e `.dmg` (`CODESIGN_IDENTITY`, padrão ad-hoc) |

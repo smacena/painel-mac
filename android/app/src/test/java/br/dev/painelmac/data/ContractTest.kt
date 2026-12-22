@@ -127,7 +127,7 @@ class ContractTest {
     fun `pair e erro`() {
         val pair = PainelJson.decodeFromString<PairResponseDto>(
             """{"token":"abc","device_id":"d_3f9a1c",
-               "machine_name":"MacBook-Air-de-Sandro","api_version":1}""",
+               "machine_name":"MacBook-de-Exemplo","api_version":1}""",
         )
         assertEquals("d_3f9a1c", pair.deviceId)
 

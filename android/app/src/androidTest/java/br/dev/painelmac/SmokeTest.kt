@@ -1,0 +1,176 @@
+package br.dev.painelmac
+
+import android.app.UiAutomation
+import android.os.ParcelFileDescriptor
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Smoke instrumentado mínimo (auditoria externa, item A4): a
+ * MainActivity abre sem crash e, numa instalação nova (sem Mac
+ * pareado), navega até a tela Adicionar Mac.
+ *
+ * Sem dependência de Compose UI test de propósito: a navegação é pela
+ * árvore de acessibilidade (texto visível), que é o caminho robusto
+ * disponível com androidx.test.ext:junit + runner. Se o aparelho já
+ * tiver Mac padrão (app abre direto no dashboard), o passo de
+ * navegação é pulado com assumeTrue em vez de falhar à toa — o CI roda
+ * em emulador limpo, onde ele executa de verdade.
+ */
+@RunWith(AndroidJUnit4::class)
+class SmokeTest {
+
+    @Test
+    fun mainActivityAbreSemCrash() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                assertFalse(activity.isFinishing)
+            }
+            assertNotNull(
+                "nenhuma janela ativa após abrir",
+                uiAutomation().rootInActiveWindow,
+            )
+        }
+    }
+
+    @Test
+    fun navegaParaAdicionarMac() {
+        ActivityScenario.launch(MainActivity::class.java).use {
+            val add = waitForText("Adicionar Mac")
+            assumeTrue(
+                "botão Adicionar Mac ausente (aparelho já pareado?)",
+                add != null,
+            )
+            assertTrue(
+                "não conseguiu clicar em Adicionar Mac",
+                clickNodeOrParent(add!!),
+            )
+            // "Escanear QR" é aba exclusiva da tela Adicionar Mac.
+            assertNotNull(
+                "tela Adicionar Mac não abriu",
+                waitForText("Escanear QR"),
+            )
+        }
+    }
+}
+
+/**
+ * Passo IME, separado e tolerante: habilita e seleciona o teclado de
+ * colagem via shell (`ime enable`/`ime set`), abre um campo de texto
+ * (aba Manual do Adicionar Mac) e verifica que nada crasha.
+ *
+ * O que isto prova: o serviço do IME é reconhecido pelo sistema, vira
+ * o método padrão e a abertura do campo não derruba o app. O que NÃO
+ * prova: colagem, backspace ou o painel em si — isso continua sendo
+ * teste manual no aparelho. Se o ambiente não permitir `ime enable/set`
+ * (permissão do emulador/aparelho) ou já houver Mac pareado, o teste é
+ * pulado com assumeTrue, nunca fingido como verde. O IME anterior é
+ * restaurado no finally.
+ */
+@RunWith(AndroidJUnit4::class)
+class ImeSmokeTest {
+
+    @Test
+    fun imeHabilitaSelecionaEAbreCampoSemExcecao() {
+        val imeId = "br.dev.painelmac/.ime.PainelMacInputMethodService"
+        val previous = try {
+            shell("settings get secure default_input_method").trim()
+        } catch (error: Exception) {
+            assumeTrue("shell indisponível: ${error.message}", false)
+            return
+        }
+        var selected = false
+        try {
+            val enableOut = shell("ime enable $imeId")
+            assumeTrue(
+                "ime enable recusado: $enableOut",
+                !enableOut.contains("error", ignoreCase = true),
+            )
+            val setOut = shell("ime set $imeId")
+            selected = true
+            assumeTrue(
+                "ime set recusado: $setOut",
+                !setOut.contains("error", ignoreCase = true),
+            )
+            assertEquals(
+                imeId,
+                shell("settings get secure default_input_method").trim(),
+            )
+
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                val add = waitForText("Adicionar Mac")
+                assumeTrue(
+                    "botão Adicionar Mac ausente (aparelho já pareado?)",
+                    add != null,
+                )
+                assertTrue(clickNodeOrParent(add!!))
+                val manual = waitForText("Manual")
+                assertNotNull("aba Manual não apareceu", manual)
+                assertTrue(clickNodeOrParent(manual!!))
+                val field = waitForText("Endereço (IP ou nome .local)")
+                assumeTrue("campo de endereço não encontrado", field != null)
+                // Foca o campo: é o que faz o sistema abrir o IME.
+                clickNodeOrParent(field!!)
+                Thread.sleep(1_500)
+                scenario.onActivity { activity ->
+                    assertFalse(activity.isFinishing)
+                }
+                assertNotNull(uiAutomation().rootInActiveWindow)
+            }
+        } finally {
+            if (selected && previous.isNotBlank() && previous != "null") {
+                runCatching { shell("ime set $previous") }
+            }
+        }
+    }
+}
+
+private fun uiAutomation(): UiAutomation =
+    InstrumentationRegistry.getInstrumentation().uiAutomation
+
+private fun findNodeByText(text: String): AccessibilityNodeInfo? {
+    val root = uiAutomation().rootInActiveWindow ?: return null
+    return root.findAccessibilityNodeInfosByText(text).firstOrNull()
+}
+
+private fun waitForText(
+    text: String,
+    timeoutMs: Long = 10_000,
+): AccessibilityNodeInfo? {
+    val deadline = System.currentTimeMillis() + timeoutMs
+    while (System.currentTimeMillis() < deadline) {
+        findNodeByText(text)?.let { return it }
+        Thread.sleep(250)
+    }
+    return null
+}
+
+/** Clica no nó ou no ancestral clicável (texto dentro de botão/FAB). */
+private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
+    var current: AccessibilityNodeInfo? = node
+    while (current != null) {
+        if (current.isClickable &&
+            current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        ) {
+            return true
+        }
+        current = current.parent
+    }
+    return false
+}
+
+private fun shell(command: String): String {
+    val descriptor = uiAutomation().executeShellCommand(command)
+    return ParcelFileDescriptor.AutoCloseInputStream(descriptor)
+        .bufferedReader()
+        .readText()
+}

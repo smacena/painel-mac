@@ -22,7 +22,7 @@ cole no Android o que copiou no Mac, com um teclado de colagem próprio.
 | App Android | Kotlin, Jetpack Compose | Dashboard, gráficos, alertas, modo painel econômico |
 | Teclado de colagem | `InputMethodService` | Cola o histórico do Mac em qualquer caixa de texto |
 
-A especificação completa está em [`PAINEL-MAC-SPEC.md`](PAINEL-MAC-SPEC.md).
+A especificação completa está em [`docs/PAINEL-MAC-SPEC.md`](docs/PAINEL-MAC-SPEC.md).
 
 ## Requisitos
 
@@ -35,15 +35,30 @@ A especificação completa está em [`PAINEL-MAC-SPEC.md`](PAINEL-MAC-SPEC.md).
   (Fire OS 7, Android 9), **sem** Google Play Services.
 - **Compilar os apps:** GitHub Actions (recomendado) ou local.
 
+## Onde baixar (canais de release)
+
+- **`latest`** — pré-release móvel da `main`: é o build mais novo,
+  republicado a cada push. É daqui que você baixa no dia a dia
+  (`PainelMac.dmg` + APK + `SHA256SUMS`).
+- **`vX.Y.Z`** — release estável de uma versão, imutável: os arquivos
+  dela nunca são substituídos. Use quando quiser uma versão fixa e
+  conhecida.
+- **`v1.0.0`** (antiga) — histórica: foi o canal móvel até a rodada 4
+  da auditoria e não recebe mais arquivos. Não baixe dela.
+
+Se as notas da release disserem "publicação em andamento ou parcial",
+um dos arquivos ainda não é do commit citado: espere o CI terminar —
+as notas só afirmam APK+DMG+`SHA256SUMS` juntos quando os dois jobs
+passam e o finalizador confere os arquivos publicados. Para conferir
+a integridade do download: baixe o `SHA256SUMS` junto e rode
+`sha256sum -c SHA256SUMS` (no Mac, `shasum -a 256 -c SHA256SUMS`) na
+pasta dos arquivos.
+
 ## Instalação no Mac (caminho principal: app)
 
-1. Baixe o **`PainelMac.dmg`** da release **`v1.0.0`** do repositório.
-   Essa release é o canal atual: cada push na `main` republica o APK e
-   o DMG nela (com data e commit nas notas) até sair uma versão nova.
-   Se as notas disserem "publicação em andamento ou parcial", um dos
-   arquivos ainda é do commit anterior (release mista): espere o CI
-   terminar — as notas só afirmam APK+DMG juntos quando os dois jobs
-   passam — ou baixe sabendo que DMG e APK podem estar dessincronizados.
+1. Baixe o **`PainelMac.dmg`** da release **`latest`** do repositório
+   (o build mais novo da `main`; para uma versão fixa, uma `vX.Y.Z` —
+   ver "Onde baixar" acima).
 2. Abra o DMG e **arraste o PainelMac para Aplicativos**. Não rode de
    dentro do DMG/Downloads: o macOS executa app baixado de caminho
    temporário (*translocation*) e o início no login e as permissões
@@ -51,13 +66,18 @@ A especificação completa está em [`PAINEL-MAC-SPEC.md`](PAINEL-MAC-SPEC.md).
 3. Primeira abertura: o Gatekeeper bloqueia (sem notarização). Libere
    em **Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo
    Assim**. Se o firewall perguntar, **Permitir** as conexões de
-   entrada.
+   entrada. Nas atualizações seguintes, com o certificado de
+   assinatura estável configurado no CI (ver
+   [`docs/AMBIENTE.md`](docs/AMBIENTE.md)), a identidade do app não
+   muda de build para build: a liberação do firewall e o **Iniciar
+   no login** continuam valendo, sem reperguntar. Sem o certificado
+   (assinatura ad-hoc), cada DMG novo pode pedir a liberação de novo.
 4. O ícone fica na **barra de menus**: **Mostrar código de
    pareamento…** para parear o tablet, **Abrir painel web**,
    **Histórico da área de transferência** (opt-in), **Iniciar no
    login** e **Reiniciar agente**.
 
-Detalhes (identidade ad-hoc, saída via `xattr`, agente externo) em
+Detalhes (identidade de assinatura, saída via `xattr`, agente externo) em
 [`macos-app/README.md`](macos-app/README.md). Configuração e
 dispositivos ficam em `~/.painel-mac/`, iguais aos da CLI — dá para
 trocar entre app e `install.sh` sem parear de novo. Se um agente do
@@ -110,7 +130,8 @@ painelmac tls status       # HTTPS opcional: on / off / status / regen
    código `XXXX-XXXX` (vale 5 minutos, uma única vez) ou escaneie o QR
    com o app.
 2. No app: **Adicionar Mac** → escanear QR, escolher na rede (mDNS) ou
-   digitar manualmente o endereço (`MacBook-Air-de-Sandro.local` ou o IP),
+   digitar manualmente o endereço (o nome `.local` do seu Mac, ex.:
+   `nome-do-mac.local`, ou o IP dele),
    a porta `8765` e o código.
 3. No navegador: abra `http://IP-DO-MAC:8765/` e digite o código
    (`https://` se o HTTPS opcional estiver ligado).
@@ -127,16 +148,30 @@ enquanto o código estiver válido.
 
 ## Instalar o app no Fire HD 8
 
-1. Baixe o `app-debug.apk` da release **`v1.0.0`** do repositório (o
-   canal atual, republicado a cada push na `main`; é o APK debug, que
-   instala no Fire — o release assinado ainda não é publicado, ver
-   [`docs/AMBIENTE.md`](docs/AMBIENTE.md)). Na aba
-   **Actions** pode haver também o artifact `painel-mac-apk`, quando a
-   cota de artifacts permite.
+1. Baixe o APK da release **`latest`** do repositório (o build mais
+   novo da `main`; para versão fixa, uma `vX.Y.Z`). Normalmente é o
+   `app-debug.apk`, assinado com a chave debug pública versionada no
+   repositório — todo build usa a mesma chave, então ele atualiza por
+   cima sem desinstalar. Se a assinatura release estiver configurada
+   no CI, o arquivo passa a ser o `app-release.apk` (ver
+   [`docs/AMBIENTE.md`](docs/AMBIENTE.md)). Na aba **Actions** pode
+   haver também o artifact `painel-mac-apk`, quando a cota de
+   artifacts permite.
+
+   > ⚠️ **Uma única vez:** se o app já estava instalado de antes da
+   > chave debug versionada, a primeira instalação do APK novo exige
+   > **desinstalar o app antes** (a assinatura antiga era de outra
+   > chave) — e desinstalar apaga o pareamento salvo, então pareie de
+   > novo depois. Daí em diante, toda atualização instala por cima,
+   > mantendo dados e pareamento. O mesmo vale se um dia trocar do
+   > APK debug para o release (ou o contrário): desinstalar uma vez,
+   > reparear, e depois atualiza por cima.
 2. No tablet: **Configurações → Segurança → Apps de fontes desconhecidas**
    e permita o navegador/gerenciador de arquivos que vai abrir o APK.
 3. Abra o APK e instale. Alternativa por ADB, do Mac:
-   `adb install -r app-debug.apk` (o `-r` reinstala mantendo os dados).
+   `adb install -r app-debug.apk` (o `-r` reinstala mantendo os dados;
+   na troca de chave da nota acima, desinstale antes com
+   `adb uninstall br.dev.painelmac`).
 
 O app não usa Google Play Services: funciona no Fire OS como está.
 
@@ -199,7 +234,8 @@ agente (`painelmac tls on`), com certificado autoassinado fixado pelo QR.
 - **Não conecta:** confira se estão na mesma rede Wi-Fi; veja o firewall do
   macOS (Permitir o Python); alguns roteadores têm "isolamento de clientes"
   que bloqueia aparelhos de se enxergarem — desligue essa opção.
-- **IP mudou:** prefira o nome `MacBook-Air-de-Sandro.local` ou reserve o IP
+- **IP mudou:** prefira o nome `.local` do Mac (ex.: `nome-do-mac.local`)
+  ou reserve o IP
   do Mac no roteador.
 - **Token inválido:** o dispositivo foi revogado ou o agente foi
   reinstalado; rode `painelmac pair` e pareie de novo.

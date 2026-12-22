@@ -3,6 +3,7 @@ plugins {
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.detekt)
 }
 
 val keystorePath: String? = System.getenv("KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
@@ -12,14 +13,26 @@ val keyPasswordValue: String? = System.getenv("KEY_PASSWORD")?.takeIf { it.isNot
 val hasReleaseSigning = keystorePath != null && keystorePassword != null &&
     keyAliasValue != null && keyPasswordValue != null
 
+// Keystore de DEBUG versionado (android/keystore/debug.keystore, gerado
+// uma vez pelo CI/manual; ver android/keystore/README.md): assinatura de
+// debug estável entre máquinas/CI, para atualizar o APK sem desinstalar.
+// Só é usado se o arquivo existir; sem ele, o build local usa o debug
+// keystore padrão do AGP e não quebra. Nunca vale para release.
+val debugKeystore = rootProject.file("keystore/debug.keystore")
+val hasDebugKeystore = debugKeystore.exists()
+
 android {
     namespace = "br.dev.painelmac"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "br.dev.painelmac"
         minSdk = 26
-        targetSdk = 35
+        // target 36 (Android 16): edge-to-edge já era obrigatório no 35,
+        // FGS dataSync e permissões já tratados; risco residual é de
+        // comportamento em aparelho real (só o CI/device prova).
+        targetSdk = 36
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = 1
         versionName = "1.0.0"
         // Fire HD pode ser 32 bits; sem x86.
@@ -32,6 +45,14 @@ android {
     }
 
     signingConfigs {
+        if (hasDebugKeystore) {
+            getByName("debug") {
+                storeFile = debugKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
         if (hasReleaseSigning) {
             create("release") {
                 storeFile = file(keystorePath.orEmpty())
@@ -56,6 +77,9 @@ android {
         }
         debug {
             isMinifyEnabled = false
+            if (hasDebugKeystore) {
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
     }
 
@@ -75,6 +99,30 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+    lint {
+        abortOnError = true
+        // Sem baseline: não há Java local para gerar um, e baseline
+        // esconderia erro novo junto do antigo. Desabilita só checks
+        // comprovadamente ruidosos para este projeto:
+        // - GradleDependency/NewerVersionAvailable: quem propõe versão
+        //   nova é o Dependabot (agrupado), não o lint de cada build.
+        disable += listOf("GradleDependency", "NewerVersionAvailable")
+    }
+}
+
+// Detekt conservador: config em android/config/detekt/detekt.yml
+// (buildUponDefaultConfig, maxIssues 0 com regras ruidosas pré-existentes
+// desligadas e documentadas lá). Só código main: nomes de teste em
+// backticks e números mágicos de fixture não são o alvo.
+// Compatibilidade: detekt 1.23.8 é a última 1.x; com Kotlin 2.2 ele roda
+// sem type resolution na task `detekt` (regras que exigem binding são
+// puladas). Se o CI mostrar incompatibilidade, é o detekt que sobe de
+// versão, não o Kotlin que desce.
+detekt {
+    buildUponDefaultConfig = true
+    allRules = false
+    config.setFrom(rootProject.file("config/detekt/detekt.yml"))
+    source.setFrom(files("src/main/java"))
 }
 
 dependencies {
@@ -101,6 +149,9 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.material3)
+
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

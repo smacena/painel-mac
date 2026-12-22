@@ -2,7 +2,10 @@ __pycache__/
 *.py[cod]
 .venv/
 .pytest_cache/
+.coverage
+htmlcov/
 .ruff_cache/
+.mypy_cache/
 *.egg-info/
 .gradle/
 build/
@@ -18,6 +21,9 @@ local.properties
 *.key
 *.jks
 *.keystore
+# Exceção única: keystore de DEBUG versionado (assinatura estável);
+# ver android/keystore/README.md. Release nunca entra.
+!android/keystore/debug.keystore
 keystore.properties
 devices.json
 pairing.json

@@ -15,7 +15,7 @@ def test_hash_and_match():
 
 def test_rate_limit_10_per_minute_blocks_5_minutes():
     limiter = RateLimiter()
-    ip = "192.168.1.50"
+    ip = "192.0.2.50"
     for index in range(9):
         assert limiter.record_failure(ip, now=1000.0 + index) is False
         assert not limiter.is_blocked(ip, now=1000.0 + index)
@@ -27,7 +27,7 @@ def test_rate_limit_10_per_minute_blocks_5_minutes():
 
 def test_rate_limit_window_slides():
     limiter = RateLimiter()
-    ip = "192.168.1.51"
+    ip = "192.0.2.51"
     for index in range(9):
         limiter.record_failure(ip, now=1000.0 + index)
     # Falhas antigas saem da janela de 1 minuto.
@@ -45,3 +45,31 @@ def test_rate_limit_per_ip_and_success_does_not_reset():
     assert limiter.record_failure("10.0.0.1", now=1010.0) is True
     assert limiter.is_blocked("10.0.0.1", now=1010.0)
     assert not limiter.is_blocked("10.0.0.2", now=1010.0)
+
+
+# ------------------------------------------- regressões das auditorias
+# (movidas de test_regressions*.py, reagrupadas por módulo — A14)
+
+
+# --------------------------------------------------------------- item 21
+def test_rate_limiter_prunes_old_entries():
+    limiter = RateLimiter()
+    for index in range(5):
+        limiter.record_failure(f"10.0.0.{index}", now=1000.0)
+    limiter.record_failure("10.0.0.99", now=1000.0 + 3600)
+    assert set(limiter._failures) == {"10.0.0.99"}
+
+
+# --------------------------------------------------------------- item 8
+def test_rate_limiter_amortized_prune_and_cap():
+    limiter = RateLimiter(window_seconds=10.0, max_entries=10)
+    limiter.record_failure("10.0.0.1", now=1000.0)
+    limiter.record_failure("10.0.0.2", now=1030.0)
+    # Sem varredura O(N) a cada chamada: entrada expirada segue até o sweep.
+    assert "10.0.0.1" in limiter._failures
+    limiter.record_failure("10.0.0.3", now=1061.0)  # sweep amortizado
+    assert set(limiter._failures) == {"10.0.0.3"}
+    capped = RateLimiter(max_entries=10)
+    for index in range(50):
+        capped.record_failure(f"192.168.0.{index}", now=2000.0 + index * 0.01)
+    assert len(capped._failures) <= 10

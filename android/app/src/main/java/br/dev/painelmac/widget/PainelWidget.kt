@@ -162,15 +162,26 @@ private fun WidgetContent(context: Context) {
             )
             return@Column
         }
-        if (hasMetrics) {
+        // hasMetrics já exige os três não-nulos; a checagem evita !! e, se um
+        // dia a condição mudar, cai no ramo de status em vez de crashar.
+        val metrics = if (cpu != null && memory != null && disk != null) {
+            Triple(cpu, memory, disk)
+        } else {
+            null
+        }
+        if (metrics != null) {
             Row(modifier = GlanceModifier.fillMaxWidth()) {
-                WidgetMetric(context.getString(R.string.metric_cpu), cpu!!)
-                Spacer(modifier = GlanceModifier.width(12.dp))
                 WidgetMetric(
-                    context.getString(R.string.metric_memory), memory!!,
+                    context.getString(R.string.metric_cpu), metrics.first,
                 )
                 Spacer(modifier = GlanceModifier.width(12.dp))
-                WidgetMetric(context.getString(R.string.metric_disk), disk!!)
+                WidgetMetric(
+                    context.getString(R.string.metric_memory), metrics.second,
+                )
+                Spacer(modifier = GlanceModifier.width(12.dp))
+                WidgetMetric(
+                    context.getString(R.string.metric_disk), metrics.third,
+                )
             }
         } else {
             Text(

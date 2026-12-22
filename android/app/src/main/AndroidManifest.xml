@@ -31,7 +31,7 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.PainelMac"
         android:usesCleartextTraffic="true"
-        tools:targetApi="35">
+        tools:targetApi="36">
 
         <activity
             android:name=".MainActivity"
@@ -45,9 +45,11 @@
             </intent-filter>
         </activity>
 
+        <!-- exported: é a settingsActivity do IME (res/xml/method.xml),
+             aberta pelas Configurações do sistema. -->
         <activity
             android:name=".ui.settings.ClipboardSetupActivity"
-            android:exported="false"
+            android:exported="true"
             android:label="@string/clipboard_setup_title"
             android:windowSoftInputMode="adjustResize" />
 

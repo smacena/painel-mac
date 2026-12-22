@@ -170,9 +170,8 @@ class PasteboardReader(Protocol):
         ...
 
     def update_config(self, config: ClipboardConfig) -> None:
-        """Reload de configuração: monitor e store passam a usar a nova."""
-        self.config = config
-        self.store.config = config
+        """Reload de configuração (o leitor pode guardar a nova)."""
+        ...
 
     def access_behavior(self) -> str: ...
 
@@ -819,8 +818,9 @@ class MacPasteboardReader:
             raise RuntimeError("Área de transferência só está disponível no macOS.")
         from AppKit import NSPasteboard, NSWorkspace
 
-        self._pasteboard = NSPasteboard.generalPasteboard()
-        self._workspace = NSWorkspace.sharedWorkspace()
+        self._pasteboard: Any = NSPasteboard.generalPasteboard()
+        self._workspace: Any = NSWorkspace.sharedWorkspace()
+        self.config: ClipboardConfig | None = None
 
     def change_count(self) -> int:
         return int(self._pasteboard.changeCount())
@@ -859,9 +859,8 @@ class MacPasteboardReader:
         return (str(name) if name else None, str(bundle) if bundle else None)
 
     def update_config(self, config: ClipboardConfig) -> None:
-        """Reload de configuração: monitor e store passam a usar a nova."""
+        """Reload de configuração: guarda a nova (leitura não depende dela)."""
         self.config = config
-        self.store.config = config
 
     def access_behavior(self) -> str:
         # Pasteboard Privacy (macOS 15.4+): propriedade pode não existir.

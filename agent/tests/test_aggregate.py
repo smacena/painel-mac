@@ -55,7 +55,7 @@ def test_stats_aggregate_seconds_via_api(tmp_path, monkeypatch):
     monkeypatch.setenv("PAINELMAC_NO_MDNS", "1")
     config = load_config()
     app = create_app(config=config, collector=DemoCollector(seed=5), enable_mdns=False)
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         code, _ = PairingManager().create_code()
         token = client.post(
             "/api/v1/pair", json={"code": code, "device_name": "Teste"}

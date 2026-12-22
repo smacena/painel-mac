@@ -31,7 +31,7 @@ Tipos que já quebraram cliente e merecem atenção:
 Sem token. Exemplo em `contracts/health.json`:
 
 ```json
-{ "status": "ok", "version": "1.0.0", "name": "MacBook-Air-de-Sandro" }
+{ "status": "ok", "version": "1.0.0", "name": "MacBook Air" }
 ```
 
 ### `POST /api/v1/pair`
@@ -43,7 +43,7 @@ Troca o código de uso único (8 caracteres, exibido como `XXXX-XXXX`, vale
 hífen.
 
 ```bash
-curl -X POST http://192.168.1.28:8765/api/v1/pair \
+curl -X POST http://192.168.1.50:8765/api/v1/pair \
   -H 'Content-Type: application/json' \
   -d '{"code":"K7P4-9QXM","device_name":"Fire HD 8"}'
 ```
@@ -80,7 +80,7 @@ inválido: `401 unauthorized` (e conta para o limite de tentativas).
 | `DELETE /api/v1/clipboard` | Apaga o histórico inteiro (204) |
 
 ```bash
-curl -H "Authorization: Bearer <token>" http://192.168.1.28:8765/api/v1/stats
+curl -H "Authorization: Bearer <token>" http://192.168.1.50:8765/api/v1/stats
 ```
 
 ### `/info` e `features`

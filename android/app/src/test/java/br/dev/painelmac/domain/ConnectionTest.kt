@@ -3,6 +3,8 @@ package br.dev.painelmac.domain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ReconnectPolicyTest {
@@ -92,5 +94,104 @@ class DashboardStateMachineTest {
         assertEquals(1, machine.reconnectAttempt)
         machine.onMessage(nowMs = 10_000)
         assertEquals(0, machine.reconnectAttempt)
+    }
+}
+
+class StreamLeaseSelectorTest {
+
+    @Test
+    fun `tela manda no mac e servico assume quando ela libera`() {
+        val service = StreamLease(StreamConsumer.SERVICE, "mac-a", 5)
+        val dashboard = StreamLease(StreamConsumer.DASHBOARD, "mac-b", 1)
+        assertEquals(
+            dashboard,
+            StreamLeaseSelector.effective(listOf(service, dashboard)),
+        )
+        // Liberar o dashboard não mata o stream: o serviço assume.
+        assertEquals(service, StreamLeaseSelector.effective(listOf(service)))
+        assertNull(StreamLeaseSelector.effective(emptyList()))
+    }
+
+    @Test
+    fun `painel tem prioridade sobre dashboard e servico`() {
+        val leases = listOf(
+            StreamLease(StreamConsumer.SERVICE, "mac-a", 5),
+            StreamLease(StreamConsumer.DASHBOARD, "mac-a", 1),
+            StreamLease(StreamConsumer.PANEL, "mac-a", 30),
+        )
+        assertEquals(
+            StreamConsumer.PANEL,
+            StreamLeaseSelector.effective(leases)?.consumer,
+        )
+    }
+}
+
+class ReconnectCloseCodeTest {
+
+    @Test
+    fun `4429 e 1013 esperam bem mais que o backoff comum`() {
+        assertEquals(30_000L, ReconnectPolicy.closeDelayMs(4429, 0))
+        assertEquals(60_000L, ReconnectPolicy.closeDelayMs(1013, 1))
+        assertEquals(120_000L, ReconnectPolicy.closeDelayMs(4429, 9))
+        assertEquals(36_000L, ReconnectPolicy.closeDelayMs(4429, 0, 0.2))
+    }
+
+    @Test
+    fun `codigo comum usa o backoff normal`() {
+        assertEquals(1_000L, ReconnectPolicy.closeDelayMs(1006, 0))
+        assertEquals(30_000L, ReconnectPolicy.rateLimitedDelayMs(0))
+    }
+}
+
+class ReleaseTokenGateTest {
+
+    @Test
+    fun `graca nao apaga lease readquirido`() {
+        val gate = ReleaseTokenGate<StreamConsumer>()
+        val token = gate.issue(StreamConsumer.DASHBOARD)
+        // Readquirir invalida o release pendente.
+        gate.invalidate(StreamConsumer.DASHBOARD)
+        assertFalse(gate.consume(StreamConsumer.DASHBOARD, token))
+    }
+
+    @Test
+    fun `token vigente consome uma vez so`() {
+        val gate = ReleaseTokenGate<StreamConsumer>()
+        val first = gate.issue(StreamConsumer.PANEL)
+        val second = gate.issue(StreamConsumer.PANEL)
+        assertFalse(gate.consume(StreamConsumer.PANEL, first))
+        assertTrue(gate.consume(StreamConsumer.PANEL, second))
+        assertFalse(gate.consume(StreamConsumer.PANEL, second))
+    }
+}
+
+class StreamConnectionKeyTest {
+
+    private fun key(
+        host: String = "mac.local",
+        token: String = "token-a",
+        tls: Boolean = false,
+        fingerprint: String? = null,
+        interval: Int = 1,
+    ) = StreamConnectionKey.of(
+        macId = "mac-1", host = host, port = 8765, token = token,
+        tls = tls, tlsFingerprint = fingerprint, intervalSeconds = interval,
+    )
+
+    @Test
+    fun `trocar host token ou tls muda a chave do mesmo mac`() {
+        assertNotEquals(key(), key(host = "outro.local"))
+        assertNotEquals(key(), key(token = "token-b"))
+        assertNotEquals(key(), key(tls = true, fingerprint = "ab".repeat(32)))
+        assertNotEquals(key(), key(interval = 5))
+    }
+
+    @Test
+    fun `host e fingerprint normalizados nao mudam a chave`() {
+        assertEquals(key(), key(host = "MAC.local"))
+        assertEquals(
+            key(tls = true, fingerprint = "AB".repeat(32)),
+            key(tls = true, fingerprint = "ab:".repeat(32).dropLast(1)),
+        )
     }
 }

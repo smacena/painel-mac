@@ -329,3 +329,131 @@ antigos. A máscara nova não apaga o passado.
   segurando socket nem matando processo de verdade; imagem sem medição de RSS
   na correção.
 - Depreciação do TestClient (`httpx` → `httpx2`) pendente como warning.
+
+## Rodada 4 (auditoria externa, 2026-12-22) — CI/macOS/docs
+
+Frente CI/macOS/docs dos itens A1–A14 da auditoria externa. Os itens
+das frentes Python e Android (A2, A8, A9, A10, A13, A14) são
+resumidos nos relatórios dessas frentes e integrados na publicação;
+esta seção afirma só o que esta frente fez e conferiu.
+
+- **A1 — chave debug estável.** Workflow manual *Generate debug
+  keystore* gera uma vez `android/keystore/debug.keystore` (alias
+  `androiddebugkey`, senhas `android`, RSA 2048, 36500 dias) e a
+  fingerprint SHA-256 em `android/keystore/debug-cert-sha256.txt`,
+  commitando os dois na `main`; idempotente, nunca regenera, falha
+  se os arquivos divergirem. O job `android` confere o certificado
+  do `app-debug.apk` (apksigner) contra a fingerprint versionada e
+  falha — com instrução de rodar o workflow manual — se ela ainda
+  não existir. Com os secrets `KEYSTORE_BASE64`,
+  `KEYSTORE_PASSWORD`, `KEY_ALIAS` e `KEY_PASSWORD` cadastrados
+  (só injetados em evento de publicação; parcial falha alto), o CI
+  publica `app-release.apk` assinado como principal em vez do
+  debug, conferindo que o certificado dele difere do debug. Sem
+  secrets, debug é o padrão. Risco da chave pública aceito e
+  registrado em `DECISOES.md`; usuário desinstala uma vez na troca
+  (perde pareamento), depois atualiza por cima.
+- **A3 — IME não lê texto.** Passo de grep no job `android` falha se
+  `getTextBeforeCursor|getTextAfterCursor|getExtractedText|
+  getSelectedText` aparecer no pacote `ime` (nem em comentário).
+- **A4 — smoke na API do alvo.** Novo job `android-smoke` (ubuntu,
+  JDK 17, KVM, `reactivecircus/android-emulator-runner@v2`, API 28,
+  x86_64, target default, `connectedDebugAndroidTest`, permissões
+  só de leitura, não publica). O job `android` depende dele: APK
+  que não sobe na API 28 não é publicado.
+- **A5 — identidade estável do app do Mac.** `build-app.sh` lê
+  `CODESIGN_IDENTITY` (padrão `-`, ad-hoc). Com os secrets
+  `MACOS_CERT_P12_BASE64`/`MACOS_CERT_PASSWORD`, o job `macos-app`
+  importa o certificado autoassinado num keychain temporário
+  (`set-key-partition-list`, identidade derivada do keychain ou da
+  variável `MACOS_CODESIGN_IDENTITY`), assina com ele, confere no
+  smoke que o app não saiu ad-hoc e apaga o keychain. Sem secrets
+  (e sempre em PR), ad-hoc. Gatekeeper na primeira abertura
+  continua; atualizações mantêm firewall/login com o certificado.
+  Passos para o usuário criar/exportar o certificado em
+  `AMBIENTE.md`.
+- **A6 — canais, somas e provenance.** `main` publica na pré-release
+  móvel `latest` (recriada a cada publicação, tag movida para o
+  commit atual); tag `v*` publica release imutável (existente de
+  outro commit = falha, nunca `--clobber`); `v1.0.0` antiga fica
+  histórica, sem receber arquivos. Marcador de commit nas notas +
+  comparação de ancestralidade: execução velha não sobrescreve
+  `latest` mais novo nem afirma asset alheio; notas parciais por
+  job e finalizador conferindo marcador, tag e assets. O
+  finalizador baixa os assets publicados, gera o `SHA256SUMS` a
+  partir deles e sobe junto (em `latest`, `--clobber` só do
+  `SHA256SUMS` recalculado; em tag, divergência falha).
+  `attest-build-provenance` para APK e DMG, só em push, com
+  `id-token: write` + `attestations: write` só nesses dois jobs.
+  Dispatch manual do CI na `main`/tag republica sem commit novo.
+- **A7 — wrapper e cache.** `gradle/actions/wrapper-validation` e
+  `setup-gradle` (cache, somente leitura em PR) nos jobs `android`
+  e `android-smoke`; wrapper gerado sobe de 8.9 para 8.13. Novo
+  workflow manual *Generate Gradle wrapper* gera o wrapper 8.13
+  (jar + scripts) e commita, versionando o binário.
+- **A11 — análise estática e cobertura no CI.** Cache pip no
+  `setup-python`; job `agent` roda `mypy painelmac` e `pytest -q`
+  (cobertura/piso via `addopts`, sem duplicar flags); job `android`
+  roda `lintDebug` e `detekt` junto dos testes.
+- **A12 — sem identificadores pessoais.** Nome real do Mac e IP real
+  trocados por genéricos em README, docs e spec;
+  `PAINEL-MAC-SPEC.md` movida para `docs/PAINEL-MAC-SPEC.md` com
+  referências ajustadas.
+- **Versões (decisão registrada):** AGP 8.13.2 + Gradle 8.13 +
+  Kotlin 2.2.21 + Compose BOM 2025.12.01 em vez de AGP 9 — sem
+  compilar local, o Compose novo exige `compileSdk` 37/AGP 9 e o
+  salto conjunto é risco desnecessário para o Fire OS 7. Detalhe
+  em `DECISOES.md`.
+
+Proteções anteriores preservadas: `persist-credentials: false` em
+todos os checkouts do CI, `GH_TOKEN` só nos passos de publicação,
+secrets de assinatura só em evento de publicação, grupo
+`painel-mac-release` com `queue: max`, artifact com
+`continue-on-error` (cota), notas que só afirmam o conferido.
+
+- **A2 — token válido nunca bloqueado.** `require_device` e o
+  WebSocket validam o token antes do limitador: válido passa
+  sempre; inválido recebe 429/4429 se o IP estiver bloqueado.
+  `/pair` mantém o bloqueio na entrada. `RateLimiter` intacto.
+- **A3/A4/A8 — teclado e smoke.** Backspace por
+  `deleteSurroundingTextInCodePoints`, sem ler texto do campo
+  (grep no CI trava a promessa); `ClipboardSetupActivity`
+  exportada (engrenagem do IME); `androidTest` com smoke da
+  MainActivity, tela de adicionar Mac e IME tolerante, rodando
+  no job `android-smoke` (emulador API 28) que gateia a
+  publicação do APK.
+- **A7 — dependências.** Catálogo atualizado (core, activity,
+  lifecycle, navigation, datastore, OkHttp 5.5.1 com revisão de
+  `ApiClient`/`Sockets`, serialization, coroutines, CameraX,
+  work), `compileSdk/targetSdk 36`, wrapper Gradle 8.13 com
+  `distributionSha256Sum` oficial, Dependabot agrupando
+  AndroidX. PRs antigos do Dependabot ficam superados.
+- **A9 — Host e bind.** Middleware rejeita `Host` fora de IP
+  literal/`localhost`/`*.local`/`*.ts.net`/nome da máquina com
+  400 (inclusive `/health` e WS); config `bind` + `run --bind`.
+- **A10 — código por IP.** Erros de pareamento contados por IP
+  em memória (5 bloqueia só aquele IP, resposta 401 igual);
+  teto global em disco sobe para 25.
+- **A11 — portões.** mypy zerado no CI, cobertura mínima de
+  80% (atual ~91%), testes de CLI, `lintDebug` + detekt.
+- **A13 — TLS da CLI.** Contexto sem verificação só em
+  loopback; host externo usa verificação padrão.
+- **A14 — organização.** `server.py` virou pacote
+  `painelmac/server/`; telas Kotlin divididas por tela; testes
+  reagrupados por módulo. Agente: 197 → 247 testes. IME não
+  foi dividido (risco sem compilar; registrado no código).
+
+### Pendências da rodada 4 (manuais)
+
+- Rodar os workflows manuais **Generate debug keystore** e
+  **Generate Gradle wrapper** e depois o CI na `main` (commit do
+  `GITHUB_TOKEN` não dispara CI). Até a fingerprint existir, o job
+  `android` falha de propósito com a instrução.
+- Desinstalar o app do Fire uma vez e reparear (troca de chave).
+- Certificado A5: criar o autoassinado e cadastrar os secrets
+  (opcional; sem ele, ad-hoc como antes).
+- Branch protection da `main` no GitHub (exigir PR + status checks,
+  sem force-push) — atenção ao bypass para os workflows manuais que
+  commitam na `main`, senão eles param (ver `DECISOES.md`).
+- `distributionSha256Sum` do Gradle e pin de actions por SHA
+  continuam pendências opcionais registradas na rodada 3.

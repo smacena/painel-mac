@@ -8,7 +8,6 @@ import android.graphics.BitmapFactory
 import android.inputmethodservice.InputMethodService
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.KeyEvent
@@ -95,7 +94,6 @@ import br.dev.painelmac.domain.MacClipboardState
 import br.dev.painelmac.domain.PanelItem
 import br.dev.painelmac.domain.PasswordFieldDetector
 import br.dev.painelmac.domain.TempFileCleaner
-import br.dev.painelmac.domain.TextEditing
 import br.dev.painelmac.domain.ThumbnailSizing
 import br.dev.painelmac.ui.theme.PainelMacTheme
 import java.io.File
@@ -117,6 +115,11 @@ import kotlinx.coroutines.withContext
  *
  * Compose dentro do IME exige LifecycleOwner, ViewModelStoreOwner e
  * SavedStateRegistryOwner na raiz da janela antes de anexar o ComposeView.
+ *
+ * Nota (auditoria A14): este arquivo é grande, mas extrair partes dele
+ * sem compilar/testar no aparelho é arriscado — estado de input, geração
+ * de campo e jobs de colagem são compartilhados entre os métodos.
+ * Divisão fica para quando houver build + teste de IME verdes no CI.
  */
 class PainelMacInputMethodService :
     InputMethodService(),
@@ -347,15 +350,10 @@ class PainelMacInputMethodService :
 
     private fun deleteBackward() {
         val connection = currentInputConnection ?: return
-        // Não parte par de surrogates (emoji) ao apagar.
-        val before = try {
-            connection.getTextBeforeCursor(2, 0)
-        } catch (error: Exception) {
-            null
-        }
-        connection.deleteSurroundingText(
-            TextEditing.backspaceLength(before), 0,
-        )
+        // Apaga 1 code point (emoji/par de surrogates inteiro) sem ler o
+        // texto do campo: este teclado nunca lê o que o usuário digita.
+        // deleteSurroundingTextInCodePoints é API 24+; minSdk é 26.
+        connection.deleteSurroundingTextInCodePoints(1, 0)
     }
 
     private fun performEnter() {
