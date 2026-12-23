@@ -55,9 +55,53 @@ elif [ "$TAG" = "latest" ]; then
   fi
 fi
 if [ "$TAG" = "latest" ]; then
-  gh release create latest "$ASSET_PATH" --repo "$GITHUB_REPOSITORY" \
-    --target "$GITHUB_SHA" --prerelease \
-    --title "$TITLE" --notes "$NOTES"
+  # --target com SHA completo já devolveu 422 "Reference does not
+  # exist" no CI; nesse caso cria a tag via API apontando para o
+  # commit e só então a release sobre a tag existente. Os jobs
+  # android e macos-app publicam em paralelo, então uma falha de
+  # create também pode ser corrida: o outro job criou a release
+  # deste commit entre o view inicial e o create. Nesse caso só
+  # acrescenta o asset que falta, sem substituir nada.
+  CREATED=0
+  for _ in 1 2 3; do
+    if gh release create latest "$ASSET_PATH" --repo "$GITHUB_REPOSITORY" \
+        --target "$GITHUB_SHA" --prerelease \
+        --title "$TITLE" --notes "$NOTES"; then
+      CREATED=1
+      break
+    fi
+    if RELEASE_JSON="$(gh release view latest --repo "$GITHUB_REPOSITORY" \
+        --json body,assets 2>/dev/null)"; then
+      MARKER="$(printf '%s' "$RELEASE_JSON" | jq -r '.body // ""' \
+        | sed -n 's/.*painel-mac-commit: \([0-9a-f]\{40\}\).*/\1/p' | head -1)"
+      if [ "$MARKER" = "$GITHUB_SHA" ]; then
+        if printf '%s' "$RELEASE_JSON" | jq -r '.assets[].name' \
+            | grep -qx "$ASSET_NAME"; then
+          echo "$ASSET_NAME já está na release latest deste commit; não substituo." >&2
+          echo "Em rerun, rode só os jobs que falharam." >&2
+          exit 1
+        fi
+        gh release upload latest "$ASSET_PATH" --repo "$GITHUB_REPOSITORY"
+        CREATED=1
+        break
+      fi
+      echo "Release latest existe para outro commit (${MARKER:-desconhecido}); não sobrescrevo." >&2
+      exit 1
+    fi
+    # Sem release ainda: garante a tag e tenta criar sobre ela.
+    gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
+      -f ref="refs/tags/latest" -f sha="$GITHUB_SHA" >/dev/null 2>&1 || true
+    if gh release create latest "$ASSET_PATH" --repo "$GITHUB_REPOSITORY" \
+        --prerelease --title "$TITLE" --notes "$NOTES"; then
+      CREATED=1
+      break
+    fi
+    sleep 5
+  done
+  if [ "$CREATED" != "1" ]; then
+    echo "Não consegui criar a release latest após 3 tentativas." >&2
+    exit 1
+  fi
 else
   gh release create "$TAG" "$ASSET_PATH" --repo "$GITHUB_REPOSITORY" \
     --verify-tag --title "$TITLE" --notes "$NOTES"

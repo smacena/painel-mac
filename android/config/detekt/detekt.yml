@@ -53,6 +53,12 @@ potential-bugs:
   # container via applicationContext e `ViewModel as T` nas factories.
   UnsafeCast:
     active: false
+  # CancellationException precisa propagar: catch + rethrow é o
+  # padrão correto de corrotinas, não bug.
+  RethrowCaughtException:
+    active: false
+  InstanceOfCheckForException:
+    active: false
 
 style:
   # Constantes de protocolo/timeout/limite vivem nomeadas onde importa;
@@ -80,3 +86,13 @@ style:
     active: false
   UnnecessaryFilter:
     active: false
+  # Arquivos de tela contêm a Activity/data class homônima da tela;
+  # renomear só para casar com a declaração única piora a navegação.
+  MatchingDeclarationName:
+    active: false
+
+naming:
+  # Composables são PascalCase por convenção do Compose.
+  FunctionNaming:
+    ignoreAnnotated:
+      - 'Composable'
