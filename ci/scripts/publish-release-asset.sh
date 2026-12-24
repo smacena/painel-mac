@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Publica UM asset na release do canal (latest móvel na main, v* imutável; v1.0.0 intocada). Env: GH_TOKEN, TAG, ASSET_PATH, ASSET_NAME, ASSET_DESC, OTHER_NAME, OTHER_JOB. Notas afirmam só este asset; quem afirma APK+DMG é o finalizador release-notes. Marcador de commit nas notas identifica a execução dona da release.
 set -euo pipefail
-set -x
 if [ "$TAG" = "latest" ]; then
   TITLE="Painel Mac latest — main (pré-release móvel)"
   CHANNEL="Canal latest: pré-release móvel da main, recriada a cada publicação. Para versão estável, use uma release vX.Y.Z."
@@ -49,8 +48,12 @@ if RELEASE_JSON="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json bod
 elif [ "$TAG" = "latest" ]; then
   # Tag latest órfã (sem release) apontando para outro
   # commit atrapalharia o create --target: remove antes.
+  # gh imprime o JSON de erro no stdout mesmo com --jq: só aceita
+  # SHA de 40 hex, senão trata como tag inexistente.
   TAG_SHA="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/latest" \
     --jq .object.sha 2>/dev/null || true)"
+  case "$TAG_SHA" in *[!0-9a-f]*|'') TAG_SHA="" ;; esac
+  [ "${#TAG_SHA}" -eq 40 ] || TAG_SHA=""
   if [ -n "$TAG_SHA" ] && [ "$TAG_SHA" != "$GITHUB_SHA" ]; then
     gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/latest" >/dev/null
   fi
