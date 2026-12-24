@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Publica UM asset na release do canal (latest móvel na main, v* imutável; v1.0.0 intocada). Env: GH_TOKEN, TAG, ASSET_PATH, ASSET_NAME, ASSET_DESC, OTHER_NAME, OTHER_JOB. Notas afirmam só este asset; quem afirma APK+DMG é o finalizador release-notes. Marcador de commit nas notas identifica a execução dona da release.
 set -euo pipefail
+set -x
 if [ "$TAG" = "latest" ]; then
   TITLE="Painel Mac latest — main (pré-release móvel)"
   CHANNEL="Canal latest: pré-release móvel da main, recriada a cada publicação. Para versão estável, use uma release vX.Y.Z."
@@ -90,7 +91,7 @@ if [ "$TAG" = "latest" ]; then
     fi
     # Sem release ainda: garante a tag e tenta criar sobre ela.
     gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
-      -f ref="refs/tags/latest" -f sha="$GITHUB_SHA" >/dev/null 2>&1 || true
+      -f ref="refs/tags/latest" -f sha="$GITHUB_SHA" || echo "criação da tag latest falhou (acima)" >&2
     if gh release create latest "$ASSET_PATH" --repo "$GITHUB_REPOSITORY" \
         --prerelease --title "$TITLE" --notes "$NOTES"; then
       CREATED=1
