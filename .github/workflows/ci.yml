@@ -174,7 +174,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ steps.signing.outputs.has-release-signing == 'true' && secrets.KEYSTORE_PASSWORD || '' }}
           KEY_ALIAS: ${{ steps.signing.outputs.has-release-signing == 'true' && secrets.KEY_ALIAS || '' }}
           KEY_PASSWORD: ${{ steps.signing.outputs.has-release-signing == 'true' && secrets.KEY_PASSWORD || '' }}
-        run: ./gradlew test lintDebug detekt assembleDebug assembleRelease --stacktrace
+        run: ./gradlew test lintDebug detekt assembleDebug assembleRelease --stacktrace || (cat app/build/reports/lint-results-debug.txt 2>/dev/null; exit 1)
       # play-services em qualquer classpath quebra o Fire OS.
       - name: Conferir ausência de play-services
         run: bash ../ci/scripts/check-no-play-services.sh
