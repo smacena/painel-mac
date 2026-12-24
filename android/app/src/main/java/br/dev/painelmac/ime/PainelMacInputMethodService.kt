@@ -2,6 +2,7 @@ package br.dev.painelmac.ime
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
@@ -154,6 +155,9 @@ class PainelMacInputMethodService :
             capturePhoneClipboard()
         }
 
+    // ViewModelStore.put é RestrictedApi, mas é o jeito de registrar
+    // o ViewModel do painel no store do IME (sem activity).
+    @SuppressLint("RestrictedApi")
     override fun onCreate() {
         super.onCreate()
         savedStateController.performRestore(null)

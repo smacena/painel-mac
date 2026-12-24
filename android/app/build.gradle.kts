@@ -106,7 +106,13 @@ android {
         // comprovadamente ruidosos para este projeto:
         // - GradleDependency/NewerVersionAvailable: quem propõe versão
         //   nova é o Dependabot (agrupado), não o lint de cada build.
-        disable += listOf("GradleDependency", "NewerVersionAvailable")
+        disable += listOf(
+            "GradleDependency", "NewerVersionAvailable",
+            // getString via LocalContext em callbacks/remember (não é
+            // leitura durante a composição): a regra marca os 20 usos
+            // legítimos; stringResource não serve fora de @Composable.
+            "LocalContextGetResourceValueCall",
+        )
     }
 }
 
