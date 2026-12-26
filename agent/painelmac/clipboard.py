@@ -1,7 +1,10 @@
 """Histórico da área de transferência (seções 5.5, 6.10 e 8.7).
 
-Opt-in, somente memória, nunca grava em disco e nunca registra o conteúdo
-em log (só contagens e tamanhos). O acesso ao macOS fica atrás da interface
+Opt-in, somente memória: o conteúdo nunca é gravado em disco nem registrado
+em log (só contagens e tamanhos). A única exceção é o contador acumulado de
+itens ignorados pelo filtro de segredos — só o número, em arquivo privado no
+home do agente, para o ``painelmac clipboard status`` (outro processo)
+conseguir mostrá-lo. O acesso ao macOS fica atrás da interface
 ``PasteboardReader`` para os testes usarem um leitor falso.
 """
 
@@ -15,9 +18,10 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol
 
-from .config import ClipboardConfig
+from .config import ClipboardConfig, file_lock, home_dir, write_private_bytes
 from .models import (
     ClipboardImageMeta,
     ClipboardItemFull,
@@ -47,16 +51,37 @@ _SECRET_PREFIX_RE = re.compile(
 )
 _AWS_RE = re.compile(r"AKIA[0-9A-Z]{16}")
 _SLACK_RE = re.compile(r"(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{8,256}")
-# URL com credencial longa na query (token/secret/api_key/...); senha na
-# query conta mesmo curta.
+# URL com credencial longa na query (token/secret/key/auth/api_key/...);
+# senha na query conta mesmo curta. Valor curto (ex.: ?token=abc12) não é
+# credencial plausível e continua passando, como antes.
 _URL_SECRET_QUERY_RE = re.compile(
-    r"[?&](?:(?:token|secret|api_key|apikey|access_token|auth_token)"
-    r"=[A-Za-z0-9._~%+\-]{16,512}|password=[^&\s]{4,512})",
+    r"[#?&](?:(?:token|secret|key|auth|api[_-]?key|apikey"
+    r"|access[_-]?token|auth[_-]?token)"
+    r"=[A-Za-z0-9._~%+\-]{16,512}|(?:password|passwd|pwd)=[^&\s]{4,512})",
     re.IGNORECASE,
 )
 _PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----")
-# Hex de 64 (SHA-256/token hex) isolado; SHA-1 de git (40) não entra.
-_HEX64_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
+# Sequência hexadecimal longa (32+). O tratamento depende do contexto:
+# 64 exatos (SHA-256/token hex) continuam bloqueados sempre, como antes;
+# os demais tamanhos (ex.: SHA-1 de git, 40) só bloqueiam vindos de um
+# terminal ou junto de palavra de segredo — hash de commit copiado do
+# navegador entra no histórico.
+_HEX_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{32,}(?![0-9A-Fa-f])")
+_HEX_CONTEXT_RE = re.compile(
+    r"(?<![A-Za-z])(?:token|secret|key|auth|api[_-]?key)(?![A-Za-z])",
+    re.IGNORECASE,
+)
+# CPF formatado (123.456.789-09) ou 11 dígitos seguidos; a validade é dos
+# dígitos verificadores, checada à mão. Fronteiras alfanuméricas evitam
+# casar pedaço de número/identificador maior.
+_CPF_RE = re.compile(
+    r"(?<![0-9A-Za-z])(?:\d{3}\.\d{3}\.\d{3}-\d{2}|\d{11})(?![0-9A-Za-z])"
+)
+# Cartão: 13-19 dígitos, espaços/hífens simples opcionais entre dígitos.
+# A regex é gulosa (pega o máximo), então um número inválido de 16 dígitos
+# não casa um subtrecho de 13-15 que passe no Luhn por acaso; o Luhn em si
+# é checado à mão.
+_CARD_RE = re.compile(r"(?<![0-9A-Za-z])(?:\d[ -]?){12,18}\d(?![0-9A-Za-z])")
 # "Bearer <token>" com dígito/símbolo (prosa "bearer authentication" não).
 _BEARER_RE = re.compile(
     r"(?i)\bbearer\s+(?=[A-Za-z0-9._~+/=-]{0,256}\d)[A-Za-z0-9._~+/=-]{8,512}"
@@ -98,8 +123,161 @@ def _looks_like_jwt(text: str) -> bool:
         start = index + 3
 
 
-def looks_like_secret(text: str) -> bool:
-    """Regra 5 da seção 8.7: padrões que parecem segredo são ignorados."""
+# Extensões de arquivo comuns: "Relatorio2026_final-v2.pdf" é nome de
+# arquivo, não token. Fora da lista de propósito: key/pem/p12/env e afins.
+_KNOWN_FILE_EXTENSIONS = frozenset({
+    "pdf", "md", "markdown", "txt", "rtf", "log", "csv", "tsv", "json",
+    "xml", "html", "htm", "yaml", "yml", "toml", "ini", "png", "jpg",
+    "jpeg", "gif", "webp", "svg", "heic", "tiff", "bmp", "ico", "zip",
+    "tar", "gz", "bz2", "xz", "7z", "rar", "doc", "docx", "xls", "xlsx",
+    "ppt", "pptx", "odt", "ods", "odp", "epub", "mobi", "mp4", "mov",
+    "mkv", "avi", "webm", "mp3", "wav", "flac", "ogg", "m4a", "dmg",
+    "pkg", "apk", "ipa", "exe", "msi", "app", "py", "js", "ts", "java",
+    "kt", "swift", "c", "h", "cpp", "rs", "go", "rb", "php", "sh",
+})
+_BENIGN_URL_RE = re.compile(r"^(?:(?:https?|ftp|file)://\S+|www\.\S+\.\S+)$")
+_PURE_HEX_RE = re.compile(r"^[0-9A-Fa-f]{32,}$")
+
+# Apps de terminal conhecidos (nome e bundle id). Copiar hex longo de um
+# terminal é bem mais provável de ser token/chave do que hash de commit.
+# Editor com terminal embutido (VS Code etc.) fica de fora: o app em
+# primeiro plano não diz se a cópia veio do terminal ou do código.
+_TERMINAL_BUNDLE_IDS = frozenset({
+    "com.apple.terminal",
+    "com.googlecode.iterm2",
+    "dev.warp.warp-stable",
+    "dev.warp.warp",
+    "com.github.wez.wezterm",
+    "net.kovidgoyal.kitty",
+    "org.alacritty",
+    "com.mitchellh.ghostty",
+    "co.zeit.hyper",
+    "org.tabby",
+})
+_TERMINAL_APP_NAMES = frozenset({
+    "terminal", "iterm", "iterm2", "warp", "wezterm", "kitty",
+    "alacritty", "ghostty", "hyper", "tabby", "contour", "foot",
+})
+
+
+def _is_terminal_source(
+    source_app: str | None, source_bundle_id: str | None
+) -> bool:
+    name = (source_app or "").strip().lower()
+    bundle = (source_bundle_id or "").strip().lower()
+    if bundle in _TERMINAL_BUNDLE_IDS or name in _TERMINAL_APP_NAMES:
+        return True
+    return any(
+        marker in value
+        for value in (name, bundle)
+        for marker in ("terminal", "iterm", "wezterm", "alacritty", "ghostty")
+    )
+
+
+def _valid_cpf(digits: str) -> bool:
+    """Dígitos verificadores do CPF; repetidos (111.111.111-11) não valem."""
+    if len(digits) != 11 or len(set(digits)) == 1:
+        return False
+    for pos in (9, 10):
+        total = sum(int(digits[i]) * (pos + 1 - i) for i in range(pos))
+        check = (total * 10) % 11
+        if check == 10:
+            check = 0
+        if check != int(digits[pos]):
+            return False
+    return True
+
+
+def _contains_cpf(text: str) -> bool:
+    return any(
+        _valid_cpf("".join(ch for ch in match.group() if ch.isdigit()))
+        for match in _CPF_RE.finditer(text)
+    )
+
+
+def _luhn_ok(digits: str) -> bool:
+    total = 0
+    for index, ch in enumerate(reversed(digits)):
+        value = int(ch)
+        if index % 2 == 1:
+            value *= 2
+            if value > 9:
+                value -= 9
+        total += value
+    return total % 10 == 0
+
+
+def _contains_card(text: str) -> bool:
+    for match in _CARD_RE.finditer(text):
+        start, end = match.span()
+        # Pedaço de sequência numérica maior (ex.: 20+ dígitos com
+        # separadores): não é um cartão isolado, não casa subtrecho.
+        if start >= 2 and text[start - 1] in " -" and text[start - 2].isdigit():
+            continue
+        if end + 1 < len(text) and text[end] in " -" and text[end + 1].isdigit():
+            continue
+        digits = "".join(ch for ch in match.group() if ch.isdigit())
+        if 13 <= len(digits) <= 19 and len(set(digits)) > 1 and _luhn_ok(digits):
+            return True
+    return False
+
+
+def _contains_secret_hex(text: str, *, from_terminal: bool) -> bool:
+    for match in _HEX_RE.finditer(text):
+        run = match.group()
+        if len(run) == 64:
+            return True  # SHA-256/token hex: bloqueio de sempre
+        if not any(ch in "abcdefABCDEF" for ch in run):
+            continue  # número longo puro não é hex de token
+        if from_terminal:
+            return True
+        start, end = match.span()
+        before = text[max(0, start - 64):start]
+        after = text[end:end + 64]
+        if _HEX_CONTEXT_RE.search(before) or _HEX_CONTEXT_RE.search(after):
+            return True
+    return False
+
+
+def _is_path_or_filename(token: str) -> bool:
+    """Caminho (/..., ~/...) ou nome de arquivo com extensão conhecida."""
+    if token.startswith("~/"):
+        return True
+    if token.startswith("/") and not token.startswith("//"):
+        return True
+    basename = token.rsplit("/", 1)[-1]
+    stem, dot, extension = basename.rpartition(".")
+    return bool(
+        dot
+        and extension.lower() in _KNOWN_FILE_EXTENSIONS
+        and any(ch.isalnum() for ch in stem)
+    )
+
+
+def _is_benign_url(token: str) -> bool:
+    """URL sem credencial: sem userinfo e sem parâmetro sensível longo.
+
+    (Os dois casos já são bloqueados antes da heurística; a checagem aqui
+    deixa a exceção explícita e segura se a ordem mudar.)
+    """
+    return bool(
+        _BENIGN_URL_RE.match(token)
+        and not _USERINFO_URL_RE.search(token)
+        and not _URL_SECRET_QUERY_RE.search(token)
+    )
+
+
+def looks_like_secret(
+    text: str,
+    source_app: str | None = None,
+    source_bundle_id: str | None = None,
+) -> bool:
+    """Regra 5 da seção 8.7: padrões que parecem segredo são ignorados.
+
+    ``source_app``/``source_bundle_id`` são o app em primeiro plano na
+    cópia, quando conhecido; sem origem, hex longo só bloqueia com palavra
+    de segredo junto (ou nos 64 exatos de sempre).
+    """
     # Varre o texto INTEIRO (item <=1 MB pelo max_item_kb): cortar em
     # 256 KB deixava passar segredo no fim de item maior. Todos os
     # padrões são lineares/sem backtracking catastrófico e o JWT é
@@ -113,17 +291,35 @@ def looks_like_secret(text: str) -> bool:
         return True
     if _PRIVATE_KEY_RE.search(stripped) or _looks_like_jwt(stripped):
         return True
-    if _HEX64_RE.search(stripped) or _BEARER_RE.search(stripped):
+    if _BEARER_RE.search(stripped):
         return True
     if _ASSIGNMENT_RE.search(stripped) or _USERINFO_URL_RE.search(stripped):
         return True
     if _PATH_TOKEN_RE.search(stripped):
         return True
+    # CPF válido e cartão que passa no Luhn, mesmo no meio de uma frase.
+    if _contains_cpf(stripped) or _contains_card(stripped):
+        return True
+    if _contains_secret_hex(
+        stripped,
+        from_terminal=_is_terminal_source(source_app, source_bundle_id),
+    ):
+        return True
     # Linha única, sem espaços, 20+ caracteres, letras e dígitos e ao menos
     # um símbolo ou maiúscula misturada: aparência de token/senha gerada.
     # Checagens baratas primeiro: texto longo com espaços sai sem varrer
-    # o resto várias vezes.
+    # o resto várias vezes. Caminho, nome de arquivo com extensão
+    # conhecida, URL sem credencial, e-mail e hex puro sem contexto (hash
+    # de commit) NÃO são segredo para esta heurística — os padrões
+    # conhecidos acima já rodaram e continuam bloqueando o que devem.
     if len(stripped) < 20 or any(ch.isspace() for ch in stripped):
+        return False
+    if (
+        _is_path_or_filename(stripped)
+        or _is_benign_url(stripped)
+        or _EMAIL_RE.match(stripped)
+        or _PURE_HEX_RE.match(stripped)
+    ):
         return False
     has_symbol = any(not ch.isalnum() for ch in stripped)
     mixed_case = any(ch.isupper() for ch in stripped) and any(
@@ -133,8 +329,6 @@ def looks_like_secret(text: str) -> bool:
         any(ch.isalpha() for ch in stripped)
         and any(ch.isdigit() for ch in stripped)
         and (has_symbol or mixed_case)
-        and not _URL_RE.match(stripped)
-        and not _EMAIL_RE.match(stripped)
     )
 
 
@@ -150,6 +344,39 @@ def classify_kind(text: str) -> str:
 def make_preview(text: str) -> tuple[str, bool]:
     flat = text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
     return flat[:200], len(text) > 200
+
+
+# Contador acumulado de itens ignorados pelo filtro de segredos. O status
+# roda em outro processo, então o número (só o número, nunca conteúdo)
+# persiste neste arquivo privado (0600, home 0700) no home do agente.
+IGNORED_SECRET_COUNT_FILE = "clipboard-ignored-count.txt"
+
+
+def ignored_secret_count_path() -> Path:
+    return home_dir() / IGNORED_SECRET_COUNT_FILE
+
+
+def read_ignored_secret_count(path: Path | None = None) -> int:
+    """Contador persistido; arquivo ausente/corrompido vale 0."""
+    target = ignored_secret_count_path() if path is None else path
+    try:
+        raw = target.read_bytes()[:64]
+    except OSError:
+        return 0
+    try:
+        value = int(raw.decode("ascii").strip())
+    except (UnicodeDecodeError, ValueError):
+        return 0
+    return value if value > 0 else 0
+
+
+def increment_ignored_secret_count(path: Path | None = None) -> int:
+    """Soma 1 ao contador persistido, sob trava entre processos."""
+    target = ignored_secret_count_path() if path is None else path
+    with file_lock(target):
+        value = read_ignored_secret_count(target) + 1
+        write_private_bytes(target, f"{value}\n".encode("ascii"))
+    return value
 
 
 class PasteboardReader(Protocol):
@@ -587,6 +814,12 @@ class ClipboardMonitor:
         self.config = config
         self.store = store
         self.unavailable = False
+        # Itens ignorados pelo filtro de segredos nesta execução (só a
+        # contagem). A persistência do total acumulado liga no start():
+        # poll_once isolado (testes) não escreve no home do agente.
+        self.ignored_secret_count = 0
+        self._persist_ignored_count = False
+        self._ignored_count_path: Path | None = None
         self._last_change: int | None = None
         self._last_expire = 0.0
         self._warned = False
@@ -621,6 +854,10 @@ class ClipboardMonitor:
             # já foi invalidada pela geração se stop() foi chamado.
             logger.warning("Monitor de clipboard anterior ainda vivo; não duplicando.")
             return False
+        # Monitor em execução de verdade: o contador de ignorados passa a
+        # persistir (só o número) para o status em outro processo.
+        self._persist_ignored_count = True
+        self._ignored_count_path = ignored_secret_count_path()
         self._stop.clear()
         self._generation += 1
         generation = self._generation
@@ -728,6 +965,11 @@ class ClipboardMonitor:
         if pending is None:
             return None
         kind, args = pending
+        if kind == "ignored_secret":
+            # Conta só aqui: leitura estável e geração válida, uma vez
+            # por item ignorado (mudança no meio da leitura não conta).
+            self._note_ignored_secret()
+            return None
         if kind == "image":
             png_bytes, width, height, thumb, source_name = args
             return self.store.add_image(
@@ -767,10 +1009,27 @@ class ClipboardMonitor:
         if size > self.config.max_item_kb * 1024:
             logger.info("Item da área de transferência ignorado pelo tamanho: %d bytes.", size)
             return None
-        if self.config.ignore_secret_like and looks_like_secret(text):
+        if self.config.ignore_secret_like and looks_like_secret(
+            text, source_app=source_name, source_bundle_id=bundle_id
+        ):
             logger.info("Item da área de transferência ignorado por parecer segredo.")
-            return None
+            return ("ignored_secret", ())
         return ("text", (text, source_name))
+
+    def _note_ignored_secret(self) -> None:
+        """Conta um item ignorado pelo filtro (memória + total persistido)."""
+        self.ignored_secret_count += 1
+        if not self._persist_ignored_count:
+            return
+        try:
+            increment_ignored_secret_count(self._ignored_count_path)
+        except OSError:
+            # Contador é diagnóstico: falhar ao gravar não pode derrubar
+            # a captura nem fazer o mesmo item ser relido em loop.
+            logger.warning(
+                "Não foi possível gravar o contador de itens ignorados "
+                "pelo filtro de segredos."
+            )
 
     def _read_image(self, source_name: str | None) -> tuple[str, tuple] | None:
         raw = self.reader.read_image()

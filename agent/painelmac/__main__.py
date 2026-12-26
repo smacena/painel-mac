@@ -34,6 +34,7 @@ import urllib.request
 from pathlib import Path
 
 from . import __version__
+from .clipboard import read_ignored_secret_count
 from .config import (
     Config,
     _as_bind,
@@ -149,6 +150,53 @@ def log_file_path() -> Path:
     return Path.home() / "Library" / "Logs" / "painel-mac" / "agent.log"
 
 
+# agent.err.log é o StandardErrorPath do launchd (install.sh): sem
+# rotação própria, um crash-loop o faria crescer sem limite (N6).
+# Na inicialização, acima de 1 MB ele vira .1 (um backup, 0600),
+# igual ao app-agent.log do app da barra de menus.
+ERR_LOG_MAX_BYTES = 1024 * 1024
+
+
+def rotate_oversized_log(path: Path, max_bytes: int = ERR_LOG_MAX_BYTES) -> bool:
+    """Renomeia ``path`` para ``path.1`` se passar de ``max_bytes``.
+
+    Mantém um único backup (o .1 anterior é substituído) com
+    permissão 0600. Devolve True se rotacionou. Nunca levanta:
+    problema de log não pode impedir o agente de subir.
+    """
+    try:
+        if path.stat().st_size <= max_bytes:
+            return False
+    except OSError:
+        return False
+    backup = path.with_name(path.name + ".1")
+    try:
+        backup.unlink(missing_ok=True)
+        path.replace(backup)
+    except OSError:
+        return False
+    with contextlib.suppress(OSError):
+        os.chmod(backup, 0o600)
+    return True
+
+
+def rotate_err_logs() -> None:
+    """Rotaciona o agent.err.log do launchd se ele passar de 1 MB.
+
+    O caminho do launchd é fixo (~/Library/Logs/painel-mac/), mesmo
+    com PAINELMAC_HOME definido (o install.sh grava a variável no
+    plist, mas o StandardErrorPath continua lá); a pasta de logs
+    atual cobre o caso PAINELMAC_HOME (demo/testes). O conjunto
+    deduplica quando os dois caminhos coincidem.
+    """
+    candidates = {
+        Path.home() / "Library" / "Logs" / "painel-mac" / "agent.err.log",
+        log_file_path().parent / "agent.err.log",
+    }
+    for candidate in candidates:
+        rotate_oversized_log(candidate)
+
+
 def setup_logging() -> Path:
     """Log em arquivo com rotação (5 x 1 MB) e no terminal.
 
@@ -157,6 +205,7 @@ def setup_logging() -> Path:
     """
     path = log_file_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    rotate_err_logs()  # agent.err.log do launchd, teto de 1 MB (N6)
     with contextlib.suppress(OSError):
         os.chmod(path.parent, 0o700)
     if not path.exists():
@@ -623,6 +672,12 @@ def cmd_clipboard(args: argparse.Namespace) -> int:
     print(f"Máximo de itens: {clip.max_items}; tamanho máximo: {clip.max_item_kb} KB;")
     print(f"expiração: {clip.expire_hours} h; consulta a cada {clip.poll_ms} ms;")
     print(f"ignorar o que parece segredo: {'sim' if clip.ignore_secret_like else 'não'}")
+    # Só o número acumulado persiste (sem conteúdo): o monitor roda no
+    # processo do agente e este status é outro processo.
+    print(
+        "Itens ignorados pelo filtro de segredos: "
+        f"{read_ignored_secret_count()} (contador acumulado, sem conteúdo)"
+    )
     health = _http_json(f"{_base_url(config.port, config.tls.enabled)}/api/v1/health")
     print(f"Agente em execução: {'sim' if health else 'não (ou inacessível)'}")
     return 0

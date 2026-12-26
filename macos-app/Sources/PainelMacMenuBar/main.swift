@@ -634,8 +634,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             alert.addButton(withTitle: "Fechar")
             activateApp()
             if alert.runModal() == .alertFirstButtonReturn {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(code, forType: .string)
+                // ConcealedType: o agente ignora tipos confidenciais
+                // (clipboard.py, PRIVACY_TYPES), então o código não
+                // entra no histórico nem chega aos aparelhos pareados.
+                // A string normal fica: colar em outro app funciona.
+                let pasteboard = NSPasteboard.general
+                let concealed = NSPasteboard.PasteboardType(
+                    "org.nspasteboard.ConcealedType")
+                pasteboard.clearContents()
+                _ = pasteboard.declareTypes([.string, concealed], owner: nil)
+                pasteboard.setString(code, forType: .string)
+                _ = pasteboard.setData(Data(), forType: concealed)
             }
             // Janela aberta por 4+ minutos: o código copiado/mostrado
             // está expirando. Gera outro na hora (fechar rápido o novo

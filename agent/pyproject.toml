@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "painelmac"
-version = "1.0.0"
+version = "1.1.0"
 description = "Agente do Painel Mac: métricas do Mac na rede local"
 requires-python = ">=3.11,<3.14"
 dependencies = [

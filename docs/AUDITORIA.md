@@ -467,3 +467,32 @@ secrets de assinatura só em evento de publicação, grupo
   commitam na `main`, senão eles param (ver `DECISOES.md`).
 - `distributionSha256Sum` do Gradle e pin de actions por SHA
   continuam pendências opcionais registradas na rodada 3.
+
+## Rodada 5 — auditoria v2 (25/12/2026, commit auditado 760ebdc)
+
+- **N1 — release estável.** Versão declarada 1.1.0 (agente,
+  pyproject, Android versionCode 2, bundle macOS); README aponta
+  o download para a estável `v1.1.0` e explica o canal `latest`
+  (pré-release móvel da main). Publicação da tag e marcação da
+  v1.0.0 como obsoleta são passos manuais/de publicação.
+- **N2 — filtro de segredos.** Caminhos (`/…`, `~/…`), arquivos
+  com extensão conhecida e URLs sem credencial/parâmetro
+  sensível não são mais descartados pela heurística; padrões
+  conhecidos intactos. `clipboard status` mostra contador
+  acumulado de ignorados (só o número, arquivo 0600).
+- **N3 — CPF/cartão/hex.** CPF com verificadores válidos e
+  cartão que passa no Luhn são ignorados; hex ≥32 só com origem
+  terminal ou contexto token/key/secret (64 hex continua sempre
+  bloqueado). Senhas curtas: limite documentado, sem adivinhar.
+- **N4 — pareamento.** Copiar o código no app do Mac declara
+  `org.nspasteboard.ConcealedType`; não entra no histórico.
+- **N5 — actions por SHA.** Todas as `uses:` fixadas por SHA de
+  40 hex com versão em comentário; passo no CI
+  (`ci/scripts/check-actions-pinned.sh`) reprova tag/branch.
+- **N6 — log e pip.** `agent.err.log` rotaciona acima de 1 MiB
+  na inicialização (um backup `.1`); pip fixado no install.sh
+  e no build do app.
+- **N7 — organização.** IME dividido (captura, imagens, painel
+  Compose; service 1.571 → 381 linhas) e `DevicesScreens.kt`
+  um arquivo por tela, sem mudar comportamento.
+  `ClipboardPanelViewModel.kt` ficou como estava.

@@ -343,3 +343,15 @@ Registradas durante a geração (20/12/2026), conforme a seção 17 da spec.
 - **Pillow CVE-2026-137940 (2026-12-22):** advisory de ImageMath sem versão corrigida publicada (13.1.0 ainda não saiu); o projeto não usa ImageMath (teste de regressão trava isso) e o pip-audit do CI ignora só esse CVE até o bump para 13.1.0, quando o ignore sai.
 
 - **OkHttp 5.3.2 (2026-12-22):** 5.5.x exige compileSdk 37 (ECH/Android 17) e o AGP 8.13 vai até 36; ficamos no 5.3.2 até a migração AGP 9/compileSdk 37.
+
+- **Rodada 5 (auditoria v2, 2026-12-25).** Filtro de segredos:
+  exceções de caminho/arquivo/URL valem só na heurística, nunca
+  sobre padrões conhecidos; hex de 64 segue bloqueado sempre
+  (SHA-256/token), demais hex ≥32 exige terminal/contexto;
+  contador de ignorados persiste só o número (0600), sem
+  conteúdo. Actions fixadas por SHA com Dependabot
+  github-actions propondo atualização. Versão 1.1.0 para a
+  estável virar a "Latest" do GitHub; `latest` segue pré-release
+  móvel. IME dividido enfim (captura/imagens/painel), movimento
+  mecânico conferido por multiset de linhas; compilação só o CI
+  prova.

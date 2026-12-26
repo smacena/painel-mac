@@ -23,9 +23,12 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_DIR="$ROOT/macos-app"
 DIST="$APP_DIR/dist"
 APP="$DIST/PainelMac.app"
-VERSION="${PAINELMAC_VERSION:-1.0.0}"
+VERSION="${PAINELMAC_VERSION:-1.1.0}"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 PYINSTALLER_VERSION="6.11.1"
+# pip fixo, igual ao agent/scripts/install.sh (N6): nada de
+# "--upgrade pip" instalando a versão do dia sem registro.
+PIP_VERSION="26.3.1"
 SKIP_AGENT=0
 MAKE_DMG=1
 DRY_RUN=0
@@ -199,7 +202,7 @@ if [ "$SKIP_AGENT" = 1 ]; then
   fi
 fi
 if [ "$SKIP_AGENT" = 0 ]; then
-  "$VENV/bin/pip" install --quiet --upgrade pip
+  "$VENV/bin/pip" install --quiet --upgrade "pip==$PIP_VERSION"
   "$VENV/bin/pip" install --quiet \
     -r "$ROOT/agent/requirements.txt" "pyinstaller==$PYINSTALLER_VERSION"
   (cd "$APP_DIR" && "$VENV/bin/pyinstaller" --noconfirm \
@@ -228,7 +231,7 @@ chmod +x "$APP/Contents/Resources/agent/painelmac-agent"
 # dependências), nunca com o python3 do sistema. Falha aqui é erro de
 # build: app sem ícone não é publicado em silêncio.
 if ! "$VENV/bin/python" -c 'import PIL' >/dev/null 2>&1; then
-  "$VENV/bin/pip" install --quiet --upgrade pip
+  "$VENV/bin/pip" install --quiet --upgrade "pip==$PIP_VERSION"
   "$VENV/bin/pip" install --quiet -r "$ROOT/agent/requirements.txt"
 fi
 rm -rf "$DIST/AppIcon.iconset"

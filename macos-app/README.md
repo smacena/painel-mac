@@ -9,9 +9,11 @@ serviço sem app.
 
 ## Instalar (usuário)
 
-1. Baixe o `PainelMac.dmg` da release `latest` do repositório (build
-   mais novo da `main`; para versão fixa, uma release `vX.Y.Z`). A
-   `v1.0.0` antiga é histórica e não recebe mais arquivos.
+1. Baixe o `PainelMac.dmg` da release estável
+   [`v1.1.0`](https://github.com/smacena/painel-mac/releases/tag/v1.1.0)
+   (o canal `latest` é a pré-release móvel da `main`, com o build
+   mais novo ainda sem versão estável). A `v1.0.0` antiga é
+   histórica/obsoleta e não recebe mais arquivos — não baixe dela.
 2. Abra o DMG e **arraste o PainelMac para a pasta Aplicativos**.
    Não rode o app de dentro do DMG nem da pasta Downloads: o macOS
    executa apps baixados de um caminho temporário aleatório

@@ -37,14 +37,18 @@ A especificação completa está em [`docs/PAINEL-MAC-SPEC.md`](docs/PAINEL-MAC-
 
 ## Onde baixar (canais de release)
 
+- **[`v1.1.0`](https://github.com/smacena/painel-mac/releases/tag/v1.1.0)**
+  — **release estável atual** (a que o GitHub marca como "Latest"):
+  imutável, os arquivos dela nunca são substituídos. **Baixe daqui**
+  no dia a dia (`PainelMac.dmg` + APK + `SHA256SUMS`).
 - **`latest`** — pré-release móvel da `main`: é o build mais novo,
-  republicado a cada push. É daqui que você baixa no dia a dia
-  (`PainelMac.dmg` + APK + `SHA256SUMS`).
-- **`vX.Y.Z`** — release estável de uma versão, imutável: os arquivos
-  dela nunca são substituídos. Use quando quiser uma versão fixa e
-  conhecida.
-- **`v1.0.0`** (antiga) — histórica: foi o canal móvel até a rodada 4
-  da auditoria e não recebe mais arquivos. Não baixe dela.
+  republicado a cada push, com os arquivos substituídos a cada
+  publicação. Serve para testar uma correção que ainda não saiu numa
+  versão estável; para uso normal, prefira a estável acima.
+- **`v1.0.0`** (antiga) — histórica e obsoleta: foi o canal móvel até
+  a rodada 4 da auditoria, não recebe mais arquivos e o APK dela é
+  anterior à chave de assinatura fixa (não atualiza por cima do
+  novo). Não baixe dela.
 
 Se as notas da release disserem "publicação em andamento ou parcial",
 um dos arquivos ainda não é do commit citado: espere o CI terminar —
@@ -56,9 +60,10 @@ pasta dos arquivos.
 
 ## Instalação no Mac (caminho principal: app)
 
-1. Baixe o **`PainelMac.dmg`** da release **`latest`** do repositório
-   (o build mais novo da `main`; para uma versão fixa, uma `vX.Y.Z` —
-   ver "Onde baixar" acima).
+1. Baixe o **`PainelMac.dmg`** da release estável
+   **[`v1.1.0`](https://github.com/smacena/painel-mac/releases/tag/v1.1.0)**
+   (o canal `latest` tem o build mais novo da `main`, ainda sem
+   versão estável — ver "Onde baixar" acima).
 2. Abra o DMG e **arraste o PainelMac para Aplicativos**. Não rode de
    dentro do DMG/Downloads: o macOS executa app baixado de caminho
    temporário (*translocation*) e o início no login e as permissões
@@ -148,8 +153,9 @@ enquanto o código estiver válido.
 
 ## Instalar o app no Fire HD 8
 
-1. Baixe o APK da release **`latest`** do repositório (o build mais
-   novo da `main`; para versão fixa, uma `vX.Y.Z`). Normalmente é o
+1. Baixe o APK da release estável
+   **[`v1.1.0`](https://github.com/smacena/painel-mac/releases/tag/v1.1.0)**
+   (o canal `latest` tem o build mais novo da `main`). Normalmente é o
    `app-debug.apk`, assinado com a chave debug pública versionada no
    repositório — todo build usa a mesma chave, então ele atualiza por
    cima sem desinstalar. Se a assinatura release estiver configurada
@@ -209,6 +215,16 @@ gerenciadores de senha são ignorados, apps ignorados são configuráveis e
 textos que parecem segredos (tokens, JWT, chaves) não entram — falsos
 positivos são aceitáveis. O histórico fica **só em memória** no Mac e some
 ao reiniciar o agente; nada vai para disco nem para log.
+
+⚠️ **Limite conhecido do filtro: senhas curtas (menos de 20
+caracteres) copiadas à mão, sozinhas, não são detectadas** — uma
+senha curta parece texto comum, e o filtro só reconhece padrões
+conhecidos (prefixos de token, JWT, chave privada) e sequências
+longas sem espaço. Não conte com o filtro para isso: com o histórico
+ligado, evite copiar senha curta solta. (Cópias de gerenciadores de
+senha que marcam o conteúdo como confidencial — `ConcealedType` —
+são ignoradas, e o código de pareamento copiado pelo menu do app do
+Mac também.)
 
 No Android, ative o teclado **Painel Mac** em Configurações → Área de
 transferência (o app guia os passos). Ele não tem teclas de digitação: você
