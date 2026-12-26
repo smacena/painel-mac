@@ -100,8 +100,8 @@ def test_paths_filenames_and_benign_urls_enter(normal):
         "sk-a" + "bc123def456ghi789jkl012",
         "ghp_" + "abc123def456ghi789jkl012mno345",
         "AIza" + "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6",  # formato Google
-        "sk_" + "live_abc123def456ghi789jkl012",  # formato Stripe (montado p/ não disparar secret scanning)
-        "npm_" + "abc123def456ghi789jkl012mno345pqr678",  # formato npm
+        "sk_" + "live_abc123def456ghi789jkl012",  # Stripe
+        "npm_" + "abc123def456ghi789jkl012mno345pqr678",
         "Auth" + "orization: Bearer abc123def456ghi789",
         "API_" + "KEY=abc123def456ghi789",
         "http" + "s://usuario:segredo123@exemplo.com/x",  # URL com senha
