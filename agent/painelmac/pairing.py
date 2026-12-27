@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import ipaddress
 import socket
 from urllib.parse import quote
 
 
 def local_ip() -> str:
-    """IP local via socket UDP (sem enviar dados); alternativa 127.0.0.1."""
+    """IP local via socket UDP (sem enviar dados); alternativa 127.0.0.1.
+
+    Sem rede (ex.: agente subiu no login antes do Wi-Fi), devolve
+    loopback — quem anuncia na rede (mDNS, N11) precisa filtrar com
+    ``is_announceable_ip`` e reverificar depois, nunca anunciar isso.
+    """
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         sock.connect(("10.255.255.255", 1))
@@ -16,6 +22,24 @@ def local_ip() -> str:
         return "127.0.0.1"
     finally:
         sock.close()
+
+
+def is_announceable_ip(ip: str) -> bool:
+    """True só para IPv4 alcançável por outro aparelho da rede local.
+
+    Loopback (127.0.0.0/8), não especificado (0.0.0.0) e link-local
+    (169.254.0.0/16, DHCP ainda não respondeu) não são anunciáveis.
+    """
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return (
+        isinstance(address, ipaddress.IPv4Address)
+        and not address.is_loopback
+        and not address.is_unspecified
+        and not address.is_link_local
+    )
 
 
 def pair_url(

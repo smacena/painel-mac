@@ -11,6 +11,7 @@ import br.dev.painelmac.diagnostics.DiagLog
 import br.dev.painelmac.domain.ClipboardPanelLogic
 import br.dev.painelmac.domain.Dedupe
 import br.dev.painelmac.domain.ClipboardSnapshotMerge
+import br.dev.painelmac.domain.ClipboardClosePolicy
 import br.dev.painelmac.domain.ClipboardTab
 import br.dev.painelmac.domain.MacClipboardState
 import br.dev.painelmac.domain.PanelItem
@@ -378,6 +379,18 @@ class ClipboardPanelViewModel(
                         it.copy(macState = MacClipboardState.UNAUTHORIZED)
                     }
                 }
+                is ApiResult.NetworkError -> {
+                    // Certificado mudou não é "sem conexão": parear de novo.
+                    _state.update {
+                        it.copy(
+                            macState = if (result.certificateChanged) {
+                                MacClipboardState.CERTIFICATE_CHANGED
+                            } else {
+                                MacClipboardState.OFFLINE
+                            },
+                        )
+                    }
+                }
                 else -> {
                     // Offline: mostra os itens da sessão em memória.
                     _state.update {
@@ -451,24 +464,26 @@ class ClipboardPanelViewModel(
                                 }
                                 is ClipboardSocketEvent.Closed -> {
                                     closedCode = event.code
-                                    when (event.code) {
-                                        4401 -> _state.update {
-                                            it.copy(
-                                                macState = MacClipboardState
-                                                    .UNAUTHORIZED,
-                                            )
+                                    ClipboardClosePolicy.stateFor(event.code)
+                                        ?.let { closedState ->
+                                            _state.update {
+                                                it.copy(
+                                                    macState = closedState,
+                                                )
+                                            }
                                         }
-                                        4409 -> _state.update {
-                                            it.copy(
-                                                macState = MacClipboardState
-                                                    .DISABLED,
-                                            )
-                                        }
-                                    }
                                 }
                                 is ClipboardSocketEvent.Failure -> {
                                     if (event.configError) {
                                         configFailure = true
+                                    }
+                                    if (event.certificateChanged) {
+                                        _state.update {
+                                            it.copy(
+                                                macState = MacClipboardState
+                                                    .CERTIFICATE_CHANGED,
+                                            )
+                                        }
                                     }
                                     if (_state.value.macState ==
                                         MacClipboardState.READY ||
@@ -490,8 +505,10 @@ class ClipboardPanelViewModel(
                         throw error
                     }
                 }
-                if (closedCode == 4401 || closedCode == 4409 ||
-                    configFailure
+                val terminalCode = closedCode
+                if (configFailure ||
+                    (terminalCode != null &&
+                        !ClipboardClosePolicy.shouldReconnect(terminalCode))
                 ) {
                     return@launch
                 }
@@ -957,9 +974,14 @@ class ClipboardPanelViewModel(
         _state.update { it.copy(message = message) }
     }
 
+    /**
+     * Texto completo para fixar/exibir. Item do Mac sempre busca no
+     * agente: a prévia achata quebras de linha, então usá-la como
+     * conteúdo corrompe até texto curto (mesmo sem truncated). Falhou,
+     * devolve null e quem chamou não fixa/exibe a prévia.
+     */
     private suspend fun resolveFullText(item: PanelItem): String? {
         item.fullText?.let { return it }
-        if (!item.truncated) return item.preview
         val ownerMacId = item.ownerMacId ?: return null
         val macId = item.macId ?: return null
         val ownerMac = container.settingsStore.settings.first()

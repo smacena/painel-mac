@@ -124,7 +124,12 @@ fun DetailScreen(
                         Text(stringResource(R.string.back))
                     }
                 },
-                actions = { ConnectionChip(state.connection) },
+                actions = {
+                    ConnectionChip(
+                        state.connection,
+                        certificateChanged = state.certificateChanged,
+                    )
+                },
             )
         },
     ) { padding ->

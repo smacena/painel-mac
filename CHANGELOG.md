@@ -3,6 +3,53 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 versionamento [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.2.0] - 2026-12-27
+
+Rodada 6, da auditoria v3 (itens N8–N19, mais as pontas que faltavam
+do N2 no Android e do N6 no `agent.out.log`). A v3 foi auditada sobre
+o commit antigo `760ebdc`, o mesmo da v2: os itens N1–N7 dela já
+estavam feitos na Rodada 5. Versão declarada 1.2.0 no agente, no
+Android (`versionCode` 3) e no bundle do app do Mac; o README aponta
+o download para a estável `v1.2.0`.
+
+### Corrigido
+- **N8:** colar no Android não perde mais as quebras de linha — o
+  agente marca `truncated` sempre que a prévia difere do texto e o
+  app busca o texto completo antes de colar/fixar/exibir.
+- **N9:** o app Android trata o fechamento do WebSocket (`onClosing`):
+  token revogado, histórico desligado e limite aparecem como o erro
+  real, sem reconexão sem fim.
+- **N10:** copiar de planilha com imagens ligadas registra texto e
+  imagem (os dois itens); o texto das células não se perde.
+- **N11:** o anúncio mDNS não usa `127.0.0.1` nem IP velho: o
+  endereço é conferido periodicamente e reanunciado quando muda.
+- **N12:** memória "usada" passa a ser `total - available`, batendo
+  com o percentual mostrado.
+- **N13:** renomear um Mac corta o nome em 80 caracteres (sem
+  caracteres de controle): nome longo não faz o Mac sumir da lista.
+- **N14:** parear de novo o mesmo Mac revoga o dispositivo anterior
+  e "Remover" tenta revogar no agente, avisando se ele estiver
+  inacessível.
+- **N15:** o modo painel só fica sobre a tela de bloqueio na tela do
+  painel; pareamento, configurações e demais telas exigem desbloquear.
+- **N16:** temperatura é só para Mac Intel (amostrador `smc` do
+  `powermetrics`); em Apple Silicon o recurso é informado como
+  indisponível e o README não manda mais criar regra de `sudoers`
+  para esse caso.
+- **N17:** certificado TLS perto de expirar (≤ 30 dias) avisa no
+  `status`, no `diagnose` e no app do Mac (menu + alerta); ao
+  regerar, fica registro claro e o Android diz que o certificado
+  mudou e é preciso parear de novo.
+- **N18:** a janela de pareamento do app do Mac desenha o QR nela
+  mesma (mesmo formato `painelmac://pair?…` de sempre), não reabre
+  ao fechar e não manda mais usar terminal.
+- **N19:** itens expirados do histórico do celular são removidos do
+  arquivo ao carregar, não só da memória.
+- **Pontas da Rodada 5:** filtro de segredos do Android alinhado ao
+  do agente (N2: caminhos de arquivo não são descartados) e
+  `agent.out.log` também rotaciona acima de 1 MB (N6).
+
+
 ## [1.1.0] - 2026-12-25
 
 Rodada 5, da auditoria v2 (itens N1–N7). Versão declarada 1.1.0 no

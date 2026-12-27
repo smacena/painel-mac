@@ -430,6 +430,10 @@ class AgentState:
             await asyncio.sleep(LOCAL_POLL_SECONDS)
             try:
                 await self._poll_local_commands()
+                # mDNS (N11): reverifica o IP a cada ~30 s e re-anuncia
+                # se a rede apareceu/mudou; nunca anuncia loopback.
+                if self.discovery is not None and self.discovery.due():
+                    await self._run_io(self.discovery.refresh)
             except asyncio.CancelledError:
                 raise
             except Exception:

@@ -39,6 +39,7 @@
     <string name="conn_stale">Dados desatualizados</string>
     <string name="conn_disconnected">Sem conexão</string>
     <string name="conn_unauthorized">Token inválido</string>
+    <string name="conn_certificate_changed">Certificado do Mac mudou — pareie de novo</string>
     <string name="conn_online">Online</string>
     <string name="conn_offline">Offline</string>
     <string name="unauthorized_title">Pareamento recusado</string>
@@ -54,7 +55,7 @@
     <string name="mac_default_badge">Padrão</string>
     <string name="mac_set_default">Definir como padrão</string>
     <string name="mac_remove_title">Remover %1$s?</string>
-    <string name="mac_remove_message">Os dados locais deste Mac serão apagados deste aparelho. Atenção: este aparelho continua autorizado no Mac até você revogar em Configurações, Dispositivos pareados.</string>
+    <string name="mac_remove_message">Revoga este aparelho no Mac e apaga os dados locais dele. Se o Mac não responder, nada é apagado sem você confirmar.</string>
     <string name="mac_rename_title">Renomear Mac</string>
     <string name="mac_name_label">Nome</string>
     <string name="mac_address">%1$s:%2$d</string>
@@ -343,6 +344,7 @@
     <string name="ime_search_empty">Nada encontrado para essa busca.</string>
     <string name="ime_mac_offline">Mac offline</string>
     <string name="ime_mac_disabled">Histórico desativado no Mac. No Mac, rode painelmac clipboard on</string>
+    <string name="ime_mac_certificate_changed">O certificado do Mac mudou, então este pareamento não vale mais. Abra o app e pareie de novo.</string>
     <string name="ime_mac_unauthorized">Token inválido. Abra o Painel Mac e pareie novamente.</string>
     <string name="ime_no_mac">Nenhum Mac pareado. Abra o Painel Mac para parear.</string>
     <string name="ime_open_app">Abrir o Painel Mac</string>

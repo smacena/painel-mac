@@ -233,6 +233,35 @@ class ClipboardPanelLogicTest {
     }
 
     @Test
+    fun `item curto do mac sem truncar busca completo e nao cola previa`() {
+        // Prévia achata quebras de linha: "linha 1 linha 2" não pode ser
+        // colado no lugar do original de duas linhas, mesmo curto.
+        val item = macItem(9, "linha 1 linha 2", truncated = false)
+        assertEquals(
+            ClipboardPanelLogic.PasteDecision.FetchFull(9),
+            ClipboardPanelLogic.decidePaste(item, passwordField = false),
+        )
+        assertEquals(
+            ClipboardPanelLogic.PasteDecision.FailedNoPaste,
+            ClipboardPanelLogic.decidePaste(
+                item,
+                passwordField = false,
+                fetchedFullText = null,
+                fetchAttempted = true,
+            ),
+        )
+        assertEquals(
+            ClipboardPanelLogic.PasteDecision.Paste("linha 1\nlinha 2"),
+            ClipboardPanelLogic.decidePaste(
+                item,
+                passwordField = false,
+                fetchedFullText = "linha 1\nlinha 2",
+                fetchAttempted = true,
+            ),
+        )
+    }
+
+    @Test
     fun `campo de senha bloqueia e item local cola direto`() {
         val local = PanelItem(
             key = "phone:1", macId = null, localId = "1", kind = "text",
@@ -360,6 +389,170 @@ class ClipboardSnapshotMergeTest {
             cleared = true,
         )
         assertEquals(listOf(4L), merged)
+    }
+}
+
+class PhoneHistoryRestoreExpiredTest {
+
+    @Test
+    fun `restore conta expirados descartados para regravar arquivo`() {
+        val now = PhoneHistory.EXPIRE_MS + 10_000
+        val history = PhoneHistory()
+        val expired = history.restorePhone(
+            listOf(
+                PhoneClipboardItem("old", "item expirado", 1_000),
+                PhoneClipboardItem("new", "item vigente", now - 1_000),
+            ),
+            now,
+        )
+        assertEquals(1, expired)
+        assertEquals(
+            listOf("item vigente"),
+            history.phoneItems(now).map { it.text },
+        )
+        // Sem expirado, nada a regravar.
+        val clean = PhoneHistory()
+        assertEquals(
+            0,
+            clean.restorePhone(
+                listOf(PhoneClipboardItem("a", "item vigente", now - 1_000)),
+                now,
+            ),
+        )
+    }
+}
+
+class ClipboardClosePolicyTest {
+
+    @Test
+    fun `4401 vira nao autorizado sem reconectar`() {
+        assertEquals(
+            MacClipboardState.UNAUTHORIZED,
+            ClipboardClosePolicy.stateFor(4401),
+        )
+        assertFalse(ClipboardClosePolicy.shouldReconnect(4401))
+    }
+
+    @Test
+    fun `4409 vira desativado no mac sem reconectar`() {
+        assertEquals(
+            MacClipboardState.DISABLED,
+            ClipboardClosePolicy.stateFor(4409),
+        )
+        assertFalse(ClipboardClosePolicy.shouldReconnect(4409))
+    }
+
+    @Test
+    fun `4429 e 1013 reconectam com espera longa`() {
+        assertNull(ClipboardClosePolicy.stateFor(4429))
+        assertNull(ClipboardClosePolicy.stateFor(1013))
+        assertTrue(ClipboardClosePolicy.shouldReconnect(4429))
+        assertTrue(ClipboardClosePolicy.shouldReconnect(1013))
+        assertEquals(30_000L, ReconnectPolicy.closeDelayMs(4429, 0))
+        assertEquals(60_000L, ReconnectPolicy.closeDelayMs(1013, 1))
+    }
+}
+
+/**
+ * Mesmos casos do agente (agent/tests/test_clipboard_filter.py, N2/N3):
+ * caminho/nome de arquivo/URL sem credencial entram; prefixos, URL com
+ * credencial, CPF e cartão válidos não. Segredos falsos por concatenação.
+ */
+class ClipboardFilterAgentCasesTest {
+
+    @Test
+    fun `caminhos nomes de arquivo e urls benignas entram`() {
+        val normal = listOf(
+            "/Users/a/Documents/Relatorio2026_final-v2.pdf",
+            "~/projetos/app-v2/README.md",
+            "/Users/sandro/Documentos/Relatorio2026-final-v2",
+            "~/Documentos2026",
+            "Relatorio2026_final-v2.pdf",
+            "backup-fotos2026.tar.gz",
+            "planilha-orcamento2026.xlsx",
+            "https://exemplo.com/artigo-2026?ref=abc123def456",
+            "www.exemplo.com/artigo-2026-final",
+            "https://exemplo.com/x?token=abc12",
+        )
+        for (text in normal) {
+            assertFalse(text, ClipboardFilter.looksLikeSecret(text))
+        }
+    }
+
+    @Test
+    fun `segredos conhecidos continuam bloqueados`() {
+        val secrets = listOf(
+            "sk-a" + "bc123def456ghi789jkl012",
+            "ghp_" + "abc123def456ghi789jkl012mno345",
+            "AIza" + "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6",
+            "sk_" + "live_abc123def456ghi789jkl012",
+            "npm_" + "abc123def456ghi789jkl012mno345pqr678",
+            "Auth" + "orization: Bearer abc123def456ghi789",
+            "API_" + "KEY=abc123def456ghi789",
+            "http" + "s://usuario:segredo123@exemplo.com/x",
+            "http" + "s://exemplo.com/cb?token=abc123def456ghi789jkl",
+            "http" + "s://exemplo.com/x?auth=abc123def456ghi789jkl",
+            "http" + "s://exemplo.com/x?key=abc123def456ghi789jkl",
+            "http" + "s://exemplo.com/x?password=segredo123",
+            "aB3d" + "E5gH7jK9mN1pQ3rS5t",
+            "/Use" + "rs/a/Documents/token=abc123def456ghi789",
+        )
+        for (secret in secrets) {
+            assertTrue(secret, ClipboardFilter.looksLikeSecret(secret))
+        }
+    }
+
+    @Test
+    fun `cpf e cartao validos sao ignorados`() {
+        val secrets = listOf(
+            "123.456.789-09",
+            "12345678909",
+            "meu CPF é 123.456.789-09, anota aí",
+            "4111 1111 1111 1111",
+            "4111-1111-1111-1111",
+            "4111111111111111",
+            "378282246310005",
+            "cartão 4111 1111 1111 1111 para a compra",
+        )
+        for (secret in secrets) {
+            assertTrue(secret, ClipboardFilter.looksLikeSecret(secret))
+        }
+    }
+
+    @Test
+    fun `numericos invalidos e telefone entram`() {
+        val normal = listOf(
+            "123.456.789-00",
+            "12345678900",
+            "111.111.111-11",
+            "4111 1111 1111 1112",
+            "4111111111111112",
+            "+55 11 98765-4321",
+        )
+        for (text in normal) {
+            assertFalse(text, ClipboardFilter.looksLikeSecret(text))
+        }
+    }
+
+    @Test
+    fun `hash de commit solto entra e com contexto nao`() {
+        val hash = "abcdef0123456789abcdef0123456789abcdef01"
+        assertFalse(ClipboardFilter.looksLikeSecret(hash))
+        assertFalse(ClipboardFilter.looksLikeSecret("commit $hash ok"))
+        assertTrue(ClipboardFilter.looksLikeSecret("meu token é $hash"))
+        assertTrue(ClipboardFilter.looksLikeSecret("$hash (secret)"))
+        assertTrue(ClipboardFilter.looksLikeSecret("key $hash"))
+        val far = "token " + "palavra comum ".repeat(10) + hash
+        assertFalse(ClipboardFilter.looksLikeSecret(far))
+        // 64 hex continua bloqueado como antes.
+        assertTrue(
+            ClipboardFilter.looksLikeSecret("0123456789abcdef".repeat(4)),
+        )
+        assertTrue(
+            ClipboardFilter.looksLikeSecret(
+                "hash: " + "0123456789abcdef".repeat(4),
+            ),
+        )
     }
 }
 

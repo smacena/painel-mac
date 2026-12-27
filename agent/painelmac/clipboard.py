@@ -342,8 +342,16 @@ def classify_kind(text: str) -> str:
 
 
 def make_preview(text: str) -> tuple[str, bool]:
+    """Prévia de uma linha (até 200 caracteres) e se ela difere do texto.
+
+    ``truncated`` é verdadeiro sempre que a prévia NÃO é o texto inteiro
+    (corte nos 200 ou quebra de linha virando espaço): quem cola a prévia
+    quando ``truncated`` é falso (apps antigos, N8) nunca perde as
+    quebras de linha de um texto curto.
+    """
     flat = text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
-    return flat[:200], len(text) > 200
+    preview = flat[:200]
+    return preview, preview != text
 
 
 # Contador acumulado de itens ignorados pelo filtro de segredos. O status
@@ -962,59 +970,103 @@ class ClipboardMonitor:
         ):
             return None  # parou durante a leitura: descarta sem gravar
         self._last_change = change_before
-        if pending is None:
+        if not pending:
             return None
-        kind, args = pending
-        if kind == "ignored_secret":
+        if pending[0][0] == "ignored_secret":
             # Conta só aqui: leitura estável e geração válida, uma vez
             # por item ignorado (mudança no meio da leitura não conta).
             self._note_ignored_secret()
             return None
-        if kind == "image":
-            png_bytes, width, height, thumb, source_name = args
-            return self.store.add_image(
-                png_bytes, width, height, thumb,
-                source_app=source_name, now=moment, expected=capture,
-            )
-        text, source_name = args
-        return self.store.add_text(
-            text, source_app=source_name, now=moment, expected=capture
-        )
+        # Imagem primeiro, texto por último (fica no topo, N10). Devolve
+        # o último item gravado — o texto, quando os dois entram.
+        recorded: ClipboardItem | None = None
+        for kind, args in pending:
+            if kind == "image":
+                png_bytes, width, height, thumb, source_name = args
+                item = self.store.add_image(
+                    png_bytes, width, height, thumb,
+                    source_app=source_name, now=moment, expected=capture,
+                )
+            else:
+                text, source_name = args
+                item = self.store.add_text(
+                    text, source_app=source_name, now=moment, expected=capture
+                )
+            if item is not None:
+                recorded = item
+        return recorded
 
-    def _read_capture(self, now: float) -> tuple[str, tuple] | None:
-        """Lê e filtra sem gravar no store (quem grava é ``poll_once``)."""
+    def _read_capture(self, now: float) -> list[tuple[str, tuple]]:
+        """Lê e filtra sem gravar no store (quem grava é ``poll_once``).
+
+        Devolve os itens a registrar, na ordem de gravação: imagem e
+        texto juntos (planilha, N10) geram DOIS itens, o texto por
+        último para ficar no topo. Os filtros valem para cada um; texto
+        que parece segredo descarta também a imagem (a captura pode
+        mostrar o mesmo segredo).
+        """
         types = self.reader.types()
         if PRIVACY_TYPES.intersection(types):
-            return None
+            return []
         if FILE_URL_TYPE in types:
             # Cópia de arquivo no Finder: nem imagem (ícone) nem o texto
             # com o caminho entram no histórico.
-            return None
+            return []
         source_name, bundle_id = self.reader.frontmost_app()
         if bundle_id and bundle_id in self.config.ignored_apps:
-            return None
+            return []
         images_on = self.config.images.enabled
         has_image = PNG_TYPE in types or TIFF_TYPE in types
-        if images_on and has_image:
+        image_candidate = images_on and has_image
+        text_item: tuple[str, tuple] | None = None
+        if TEXT_TYPE in types:
+            text = self.reader.read_text()
+            if text is not None and text.strip():
+                size = len(text.encode("utf-8"))
+                oversize = size > self.config.max_item_kb * 1024
+                # A varredura de segredos é limitada a 1 MB (teto do
+                # max_item_kb). Texto acima do limite só é varrido se
+                # houver imagem acompanhante a proteger — e texto
+                # gigante demais para varrer descarta os dois (falha
+                # fechado: a imagem pode mostrar o segredo).
+                scannable = not oversize or (
+                    image_candidate and size <= 1024 * 1024
+                )
+                if (
+                    self.config.ignore_secret_like
+                    and scannable
+                    and looks_like_secret(
+                        text, source_app=source_name, source_bundle_id=bundle_id
+                    )
+                ):
+                    logger.info(
+                        "Item da área de transferência ignorado por parecer segredo."
+                    )
+                    return [("ignored_secret", ())]
+                if oversize:
+                    # Texto grande demais cai sozinho; a imagem
+                    # acompanhante ainda pode entrar (se varrida acima).
+                    logger.info(
+                        "Item da área de transferência ignorado pelo tamanho: %d bytes.",
+                        size,
+                    )
+                    if (
+                        image_candidate
+                        and self.config.ignore_secret_like
+                        and size > 1024 * 1024
+                    ):
+                        return []
+                else:
+                    text_item = ("text", (text, source_name))
+        pending: list[tuple[str, tuple]] = []
+        if image_candidate:
             image = self._read_image(source_name)
             if image is not None:
-                return image
+                pending.append(image)
             # Imagem grande/inválida não descarta o texto acompanhante.
-        if TEXT_TYPE not in types:
-            return None
-        text = self.reader.read_text()
-        if text is None or not text.strip():
-            return None
-        size = len(text.encode("utf-8"))
-        if size > self.config.max_item_kb * 1024:
-            logger.info("Item da área de transferência ignorado pelo tamanho: %d bytes.", size)
-            return None
-        if self.config.ignore_secret_like and looks_like_secret(
-            text, source_app=source_name, source_bundle_id=bundle_id
-        ):
-            logger.info("Item da área de transferência ignorado por parecer segredo.")
-            return ("ignored_secret", ())
-        return ("text", (text, source_name))
+        if text_item is not None:
+            pending.append(text_item)
+        return pending
 
     def _note_ignored_secret(self) -> None:
         """Conta um item ignorado pelo filtro (memória + total persistido)."""

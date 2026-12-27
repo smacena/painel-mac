@@ -33,8 +33,8 @@ android {
         // comportamento em aparelho real (só o CI/device prova).
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
         // Fire HD pode ser 32 bits; sem x86.
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")

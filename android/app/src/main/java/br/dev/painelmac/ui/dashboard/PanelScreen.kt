@@ -406,7 +406,10 @@ fun PanelScreen(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
-                ConnectionChip(state.connection)
+                ConnectionChip(
+                    state.connection,
+                    certificateChanged = state.certificateChanged,
+                )
                 Text(
                     text = clock,
                     style = MaterialTheme.typography.headlineMedium,

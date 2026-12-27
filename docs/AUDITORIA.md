@@ -496,3 +496,56 @@ secrets de assinatura só em evento de publicação, grupo
   Compose; service 1.571 → 381 linhas) e `DevicesScreens.kt`
   um arquivo por tela, sem mudar comportamento.
   `ClipboardPanelViewModel.kt` ficou como estava.
+
+## Rodada 6 — auditoria v3 (27/12/2026, commit auditado 760ebdc)
+
+A v3 foi auditada sobre o commit antigo `760ebdc`, o mesmo da v2, e
+inclui os itens dela: **N1–N7 já estavam feitos na Rodada 5** (acima)
+e não foram refeitos — só as pontas que faltavam entraram aqui (N2 no
+Android e rotação do `agent.out.log` no N6). Os itens novos são
+N8–N19. Versão declarada sobe para 1.2.0 (agente, pyproject,
+Android `versionCode` 3, bundle macOS); README aponta o download
+para a estável `v1.2.0`.
+
+- **N8 — colar sem perder quebras de linha.** `truncated` verdadeiro
+  sempre que a prévia difere do texto (agente) e o Android busca o
+  texto completo antes de colar/fixar/exibir item do Mac, sem usar a
+  prévia como conteúdo.
+- **N9 — fechamento do WebSocket.** `onClosing` nos dois sockets do
+  Android, entregando código/motivo uma única vez: 4401 vira "Token
+  inválido" sem reconectar, 4409 mostra histórico desativado.
+- **N10 — texto + imagem juntos.** Com imagens ligadas, copiar de
+  planilha registra os dois itens (texto por último, no topo), com os
+  filtros aplicados a cada um.
+- **N11 — mDNS com endereço certo.** Nada de anunciar `127.0.0.1`;
+  IP conferido periodicamente e reanunciado quando a rede aparece ou
+  o endereço muda.
+- **N12 — memória consistente.** `memory.used = total - available`,
+  batendo com `percent` (contrato intacto).
+- **N13 — nome longo.** Renomear corta em 80 caracteres e remove
+  caracteres de controle, na gravação e no campo.
+- **N14 — dispositivos acumulados.** Atualizar um Mac já salvo
+  revoga o `deviceId` anterior; "Remover" tenta revogar e avisa se o
+  Mac estiver inacessível.
+- **N15 — tela de bloqueio.** `showWhenLocked` só com a rota do
+  painel visível; demais telas exigem desbloquear.
+- **N16 — temperatura só Intel.** Em `arm64`,
+  `features.temperature = false` mesmo com a configuração pedindo,
+  explicação no `diagnose` e README/SEGURANCA sem instrução de
+  `sudoers`/`powermetrics` para Apple Silicon.
+- **N17 — certificado TLS.** Aviso 30 dias antes no `status`, no
+  `diagnose` e no app do Mac (menu + um alerta por execução, lendo
+  `~/.painel-mac/tls/cert.pem`); ao regerar, aviso claro registrado;
+  no Android, "o certificado do Mac mudou, pareie de novo".
+- **N18 — janela de pareamento do Mac.** Fechar não reabre com código
+  novo; o QR é desenhado na própria janela (CoreImage
+  `CIQRCodeGenerator`) codificando a linha `URL do QR:` da CLI
+  embutida — mesmo formato `painelmac://pair?…`, sem remontar a URL;
+  menção a terminal removida.
+- **N19 — expirados no celular.** Ao carregar o histórico do
+  aparelho, se algo foi descartado por expiração, o arquivo é
+  regravado.
+- **Pontas N2/N6.** Filtro de segredos do Android alinhado ao do
+  agente (caminhos/extensões conhecidas não são descartados, mesmos
+  casos de `contracts/`); `agent.out.log` rotaciona acima de 1 MB na
+  partida, como o `agent.err.log`.

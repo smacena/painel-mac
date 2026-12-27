@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import ipaddress
 import logging
+import math
 import os
 import re
 import socket
@@ -15,6 +16,11 @@ from pathlib import Path
 from .config import file_lock, fsync_dir, home_dir
 
 logger = logging.getLogger("painelmac.tls")
+
+# Aviso de expiração (N17): 30 dias antes, status/diagnose/log avisam
+# que o certificado vai expirar — ao expirar ele é regerado, o
+# fingerprint muda e os aparelhos precisam parear de novo.
+EXPIRY_WARNING_DAYS = 30
 
 
 def tls_dir(base: Path | None = None) -> Path:
@@ -52,6 +58,67 @@ def fingerprint(base: Path | None = None) -> str | None:
 
 def fingerprint_of_der(der_bytes: bytes) -> str:
     return hashlib.sha256(der_bytes).hexdigest().upper()
+
+
+def _cert_not_after(cert: object) -> datetime:
+    not_after = getattr(cert, "not_valid_after_utc", None)
+    if not_after is None:
+        not_after = cert.not_valid_after.replace(tzinfo=UTC)  # type: ignore[attr-defined]
+    return not_after
+
+
+def certificate_not_after(base: Path | None = None) -> datetime | None:
+    """Data de expiração do certificado atual, ou ``None`` sem cert válido.
+
+    Só lê (não gera nada): status/diagnose podem consultar sem efeito
+    colateral. Certificado ausente/corrompido devolve ``None``.
+    """
+    path = cert_path(base)
+    try:
+        if not path.exists() or path.stat().st_size > 64 * 1024:
+            return None
+        from cryptography import x509
+
+        cert = x509.load_pem_x509_certificate(path.read_bytes())
+        return _cert_not_after(cert)
+    except Exception:
+        return None
+
+
+def expiry_warning(
+    base: Path | None = None, now: datetime | None = None
+) -> str | None:
+    """Aviso se o certificado expira em até 30 dias (ou já expirou).
+
+    ``None`` quando não há certificado legível ou falta mais de
+    ``EXPIRY_WARNING_DAYS``. A mensagem diz a consequência: ao expirar,
+    o certificado é regerado, o fingerprint muda e os aparelhos
+    pareados precisam parear de novo.
+    """
+    not_after = certificate_not_after(base)
+    if not_after is None:
+        return None
+    moment = datetime.now(UTC) if now is None else now
+    remaining = not_after - moment
+    if remaining > timedelta(days=EXPIRY_WARNING_DAYS):
+        return None
+    date_label = not_after.date().isoformat()
+    consequence = (
+        "ao expirar, um certificado novo será gerado, o fingerprint "
+        "vai mudar e os aparelhos pareados precisarão parear de novo"
+    )
+    if remaining.total_seconds() <= 0:
+        days_ago = math.floor(-remaining.total_seconds() / 86400)
+        when = "hoje" if days_ago <= 0 else f"há {days_ago} dia(s)"
+        return (
+            f"Certificado TLS expirado em {date_label} ({when}); "
+            f"{consequence}."
+        )
+    days_left = math.ceil(remaining.total_seconds() / 86400)
+    return (
+        f"Certificado TLS expira em {days_left} dia(s) ({date_label}); "
+        f"{consequence}."
+    )
 
 
 def _pair_is_valid(base: Path | None) -> bool:
@@ -92,10 +159,7 @@ def _pair_is_valid(base: Path | None) -> bool:
         not_before = getattr(cert, "not_valid_before_utc", None)
         if not_before is None:
             not_before = cert.not_valid_before.replace(tzinfo=UTC)
-        not_after = getattr(cert, "not_valid_after_utc", None)
-        if not_after is None:
-            not_after = cert.not_valid_after.replace(tzinfo=UTC)
-        return not_before <= now <= not_after
+        return not_before <= now <= _cert_not_after(cert)
     except Exception:
         return False
 
@@ -131,9 +195,16 @@ def ensure_certificate(base: Path | None = None, hostname: str | None = None) ->
                 existing = fingerprint(base)
                 if existing:
                     _fix_permissions(base)
+                    # N17: avisa 30 dias antes, sem trocar nada ainda —
+                    # fingerprint e pareamentos seguem intactos.
+                    warning = expiry_warning(base)
+                    if warning:
+                        logger.warning("%s", warning)
                     return existing
             logger.warning(
-                "Certificado TLS inválido, desencontrado ou expirado; regenerando."
+                "Certificado TLS inválido, desencontrado ou expirado; "
+                "regenerando. O fingerprint vai mudar e os aparelhos "
+                "pareados precisarão parear de novo."
             )
         try:
             return generate_certificate(base, hostname)
@@ -201,8 +272,24 @@ def _generate_certificate_locked(
         serialization.PrivateFormat.PKCS8,
         serialization.NoEncryption(),
     )
+    replacing = cert_path(base).exists() or key_path(base).exists()
     _write_pair(cert_path(base), cert_pem, key_path(base), key_pem)
-    return cert.fingerprint(hashes.SHA256()).hex().upper()
+    new_fingerprint = cert.fingerprint(hashes.SHA256()).hex().upper()
+    if replacing:
+        # N17: regeração nunca é silenciosa — quem lê o log entende por
+        # que os aparelhos pararam de conectar.
+        logger.warning(
+            "Novo certificado TLS gerado (fingerprint SHA-256: %s). "
+            "O fingerprint mudou: aparelhos pareados precisarão parear "
+            "de novo e confirmar o novo fingerprint.",
+            new_fingerprint,
+        )
+    else:
+        logger.info(
+            "Certificado TLS gerado (fingerprint SHA-256: %s).",
+            new_fingerprint,
+        )
+    return new_fingerprint
 
 
 def _write_pair(cert_file: Path, cert_pem: bytes, key_file: Path, key_pem: bytes) -> None:
