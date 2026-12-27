@@ -97,7 +97,7 @@ jobs:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
       - name: Gerar o Gradle wrapper se faltar
         run: bash ../ci/scripts/ensure-gradle-wrapper.sh
-      - uses: gradle/actions/wrapper-validation@d9c87d481d55275bb5441eef3fe0e46805f9ef70 # v3
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - name: Testes instrumentados no emulador (API 28)
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
@@ -149,7 +149,7 @@ jobs:
       - name: Gerar o Gradle wrapper se faltar
         run: bash ../ci/scripts/ensure-gradle-wrapper.sh
       # Jar do wrapper conferido contra checksums conhecidos do Gradle.
-      - uses: gradle/actions/wrapper-validation@d9c87d481d55275bb5441eef3fe0e46805f9ef70 # v3
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       # IME não lê texto do campo (A3): trava por grep no script.
       - name: Conferir que o IME não lê texto do campo (A3)
         run: bash ../ci/scripts/check-ime-no-read.sh
