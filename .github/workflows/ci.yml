@@ -64,6 +64,9 @@ jobs:
       - name: Sintaxe do painel web, dos scripts e dos contratos
         run: bash ../ci/scripts/check-syntax.sh
       # Sem "|| true": vulnerabilidade conhecida deixa o CI vermelho.
+      # Prazo da exceção do CVE-2026-137940: falha quando houver Pillow corrigido.
+      - name: Conferir correção do Pillow (CVE-2026-137940)
+        run: python ../ci/scripts/check-pillow-cve.py
       - name: Auditoria de dependências
         run: |
           pip install "pip-audit==2.10.1"
@@ -108,7 +111,39 @@ jobs:
           emulator-options: >-
             -no-snapshot-save -no-window -gpu swiftshader_indirect
             -noaudio -no-boot-anim -camera-back none
-          script: cd android && ./gradlew connectedDebugAndroidTest --stacktrace
+          script: >-
+            cd android && ./gradlew connectedDebugAndroidTest
+            -Pandroid.testInstrumentationRunnerArguments.strictSmoke=true
+            --stacktrace
+      # R7-1: com strictSmoke o teste do teclado falha em vez de pular;
+      # este passo é a segunda trava — qualquer teste instrumentado
+      # ignorado (skipped>0 no XML) reprova o job, e ausência de XML
+      # também (resultado que some não é resultado verde).
+      - name: Falhar se algum teste instrumentado foi ignorado (R7-1)
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, sys
+          import xml.etree.ElementTree as ET
+          files = glob.glob(
+              "app/build/outputs/androidTest-results/**/*.xml",
+              recursive=True,
+          )
+          if not files:
+              print("::error::nenhum XML de resultados instrumentados")
+              sys.exit(1)
+          skipped = 0
+          for path in files:
+              root = ET.parse(path).getroot()
+              skipped += max(
+                  int(root.get("skipped", "0")),
+                  len(root.findall(".//skipped")),
+              )
+          print(f"testes instrumentados ignorados (skipped): {skipped}")
+          if skipped > 0:
+              print("::error::teste instrumentado ignorado no CI (R7-1)")
+              sys.exit(1)
+          PY
 
   # needs agent + android-smoke: APK que não sobe na API do tablet
   # não chega à release. Token/secrets só em evento de publicação
