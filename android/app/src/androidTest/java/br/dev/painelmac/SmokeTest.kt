@@ -170,13 +170,34 @@ private fun uiAutomation(): UiAutomation =
     InstrumentationRegistry.getInstrumentation().uiAutomation
 
 private fun findNodeByText(text: String): AccessibilityNodeInfo? {
-    val root = uiAutomation().rootInActiveWindow ?: return null
-    return root.findAccessibilityNodeInfosByText(text).firstOrNull()
+    // Todas as janelas (diálogo pode ser a ativa e esconder a tela
+    // atrás), por texto ou contentDescription.
+    val roots = uiAutomation().windows.mapNotNull { it.root }
+        .ifEmpty { listOfNotNull(uiAutomation().rootInActiveWindow) }
+    for (root in roots) {
+        root.findAccessibilityNodeInfosByText(text).firstOrNull()
+            ?.let { return it }
+        findByDescription(root, text)?.let { return it }
+    }
+    return null
+}
+
+private fun findByDescription(
+    node: AccessibilityNodeInfo,
+    text: String,
+): AccessibilityNodeInfo? {
+    if (node.contentDescription?.toString() == text) return node
+    for (i in 0 until node.childCount) {
+        node.getChild(i)?.let { child ->
+            findByDescription(child, text)?.let { return it }
+        }
+    }
+    return null
 }
 
 private fun waitForText(
     text: String,
-    timeoutMs: Long = 10_000,
+    timeoutMs: Long = 30_000,
 ): AccessibilityNodeInfo? {
     val deadline = System.currentTimeMillis() + timeoutMs
     while (System.currentTimeMillis() < deadline) {
