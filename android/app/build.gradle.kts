@@ -114,20 +114,6 @@ android {
             "LocalContextGetResourceValueCall",
         )
     }
-    testOptions {
-        unitTests {
-            all {
-                // R7-2: casos compartilhados do filtro de segredos
-                // (contracts/secret_cases.json na raiz do repo, fora
-                // de android/). O teste unitário lê o arquivo direto
-                // deste caminho; sem ele, o teste falha (não pula).
-                systemProperty(
-                    "painelmac.contractsDir",
-                    rootProject.file("../contracts").absolutePath,
-                )
-            }
-        }
-    }
 }
 
 // Detekt conservador: config em android/config/detekt/detekt.yml
@@ -176,4 +162,15 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.kotlinx.serialization.json)
+}
+
+// R7-2: casos compartilhados do filtro de segredos
+// (contracts/secret_cases.json na raiz do repo, fora de android/).
+// O teste unitário lê o arquivo direto deste caminho; sem ele, o
+// teste falha (não pula).
+tasks.withType<Test>().configureEach {
+    systemProperty(
+        "painelmac.contractsDir",
+        rootProject.file("../contracts").absolutePath,
+    )
 }
