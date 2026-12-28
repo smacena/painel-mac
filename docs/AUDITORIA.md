@@ -549,3 +549,54 @@ para a estável `v1.2.0`.
   agente (caminhos/extensões conhecidas não são descartados, mesmos
   casos de `contracts/`); `agent.out.log` rotaciona acima de 1 MB na
   partida, como o `agent.err.log`.
+
+## Rodada 7 — auditoria v4 (28/12/2026, commit auditado 9f645be)
+
+Itens R7-1 a R7-6, R7-8, R7-9 e R7-11 aplicados; R7-7 (remover
+APK/DMG da release v1.0.0) e R7-10 (PRs do Dependabot) ficam fora
+desta rodada de código. Versão declarada 1.3.0 (Android
+`versionCode` 4); README aponta para a estável `v1.3.0`.
+
+- **R7-1 — smoke do teclado estrito.** No CI, o job
+  `android-smoke` passa `strictSmoke=true`: `ime enable`/`ime set`/
+  navegação falhando reprova o teste em vez de pular; passo extra
+  reprova o job se qualquer teste instrumentado sair `skipped` (ou
+  se o XML de resultados sumir). Em aparelho real, sem o argumento,
+  o comportamento tolerante continua.
+- **R7-2 — filtros iguais nos dois lados.** O agente ganhou os
+  prefixos que só o Android conhecia (`sk_live_`/`sk_test_`,
+  `glpat-`, `npm_`, `AIza`); `contracts/secret_cases.json` (58
+  casos) é lido pelos testes do agente e do Android, com segredos
+  falsos em `parts` concatenadas para não disparar o secret
+  scanning. Casos dependentes do app de origem marcados
+  `source_dependent`.
+- **R7-3 — colar com o Mac em repouso.** Cache em memória no app:
+  prévia certamente completa (`truncated` falso e agente ≥ 1.2.0)
+  e textos completos já buscados na sessão colam/fixam/exibem sem
+  rede; agente antigo mantém busca obrigatória; prévia truncada
+  nunca é conteúdo.
+- **R7-4 — exceção de caminho estreita.** Caminho só com 2+ barras
+  ou extensão conhecida, e `+`/`=` derrubam a exceção em qualquer
+  forma (inclusive `~/`).
+- **R7-5 — webhooks.** `hooks.slack.com/services/` e
+  `discord.com/api/webhooks/` seguidos de identificadores bloqueiam
+  nos dois lados; host de documentação sem identificador passa.
+- **R7-6 — QR sem rede.** Sem IP anunciável, o pareamento usa o
+  nome `.local` (hostname do sistema, o que o Bonjour resolve) e
+  avisa "Mac sem rede local" na CLI, no banner e na janela do app
+  do Mac (detecção pelo host da URL do QR); nenhum QR sai com
+  `127.0.0.1`. Formato de pareamento intacto.
+- **R7-8 — prazo da CVE do Pillow.** Passo no CI
+  (`ci/scripts/check-pillow-cve.py`) consulta o PyPI e falha
+  quando existir Pillow estável acima de 13.0.0, obrigando
+  atualizar o pin e remover o `--ignore-vuln CVE-2026-137940`;
+  rede fora não reprova o CI.
+- **R7-9 — rotação que limita o processo.** Rotacionar copia para
+  `.1` e trunca o original no mesmo inode (o `launchd` segue
+  escrevendo nele, do início), com verificação periódica a cada
+  30 s no poll existente; symlink nunca é seguido.
+- **R7-11 — re-parear no limite.** `POST /api/v1/pair` aceita
+  `Authorization` opcional: token válido substitui o dispositivo
+  antigo na mesma gravação, sem contar no limite de 10, e fecha os
+  WebSockets dele (4401); token inválido/ausente mantém o
+  comportamento atual. Adição compatível, `api_version` 1.

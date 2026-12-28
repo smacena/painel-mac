@@ -44,6 +44,16 @@ object ClipboardFilter {
     private val AWS_RE = Regex("AKIA[0-9A-Z]{16}")
     private val SLACK_RE = Regex("(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{8,256}")
 
+    // Webhook com segredo no caminho (R7-5): o identificador depois do
+    // prefixo é a credencial. Sem identificador (só a URL base, ex.:
+    // documentação) não bloqueia. Vale também no meio de frase/URL.
+    private val WEBHOOK_RE = Regex(
+        "(?:hooks\\.slack\\.com/services/" +
+            "|discord\\.com/api/webhooks/)[A-Za-z0-9_-]{4,256}" +
+            "(?:/[A-Za-z0-9._-]{4,256}){0,3}",
+        RegexOption.IGNORE_CASE,
+    )
+
     // URL com credencial longa na query (token/secret/key/auth/...);
     // senha na query conta mesmo curta. Valor curto (?token=abc12) não é
     // credencial plausível e continua passando, como antes.
@@ -136,6 +146,7 @@ object ClipboardFilter {
         if (AWS_RE.containsMatchIn(text) || SLACK_RE.containsMatchIn(text)) {
             return true
         }
+        if (WEBHOOK_RE.containsMatchIn(text)) return true
         if (PRIVATE_KEY_RE.containsMatchIn(text)) return true
         // JWT: eyJ... com dois pontos separando três blocos.
         if (text.startsWith("eyJ") && text.count { it == '.' } == 2 &&
@@ -155,10 +166,12 @@ object ClipboardFilter {
         if (containsSecretHex(text)) return true
         // Uma linha só, sem espaços, 20+ caracteres, letras e dígitos e ao
         // menos um símbolo ou maiúscula misturada: cara de token/senha
-        // gerada. Caminho (/..., ~/...), nome de arquivo com extensão
-        // conhecida, URL sem credencial, e-mail e hex puro sem contexto
-        // (hash de commit) NÃO são segredo para esta heurística — os
-        // padrões conhecidos acima já rodaram e continuam bloqueando.
+        // gerada. Caminho (absoluto com 2+ barras ou extensão
+        // conhecida, sem +/=), nome de arquivo com extensão
+        // conhecida, URL sem credencial, e-mail e hex puro sem
+        // contexto (hash de commit) NÃO são segredo para esta
+        // heurística — os padrões conhecidos acima já rodaram e
+        // continuam bloqueando.
         if (text.length < 20 || text.any { it.isWhitespace() }) return false
         if (isPathOrFilename(text) || isBenignUrl(text) || isEmail(text) ||
             PURE_HEX_RE.matches(text)
@@ -173,10 +186,25 @@ object ClipboardFilter {
         return hasLetter && hasDigit && (hasSymbol || (hasUpper && hasLower))
     }
 
-    /** Caminho (/..., ~/...) ou nome de arquivo com extensão conhecida. */
+    /**
+     * Caminho ou nome de arquivo com extensão conhecida (R7-4).
+     *
+     * Uma barra só não basta: "/K7MDENG+bPxR..." é token com cara de
+     * caminho, não caminho. Caminho absoluto só com duas ou mais
+     * barras OU extensão conhecida, e nunca com `+` nem `=` (base64)
+     * em qualquer forma — inclusive `~/...` e nome de arquivo solto.
+     * `//` inicial continua fora, como antes. Mesma regra do agente
+     * (_is_path_or_filename em clipboard.py).
+     */
     private fun isPathOrFilename(token: String): Boolean {
+        if ('+' in token || '=' in token) return false
         if (token.startsWith("~/")) return true
-        if (token.startsWith("/") && !token.startsWith("//")) return true
+        if (token.startsWith("/") && !token.startsWith("//") &&
+            token.count { it == '/' } >= 2
+        ) {
+            return true
+        }
+        // Uma barra só: cai para a checagem de extensão conhecida.
         val basename = token.substringAfterLast('/')
         val stem = basename.substringBeforeLast('.', "")
         val extension = basename.substringAfterLast('.', "")
@@ -186,14 +214,16 @@ object ClipboardFilter {
     }
 
     /**
-     * URL sem credencial: sem userinfo e sem parâmetro sensível longo.
-     * (Os dois casos já são bloqueados antes da heurística; a checagem
-     * aqui deixa a exceção explícita e segura se a ordem mudar.)
+     * URL sem credencial: sem userinfo, sem parâmetro sensível longo
+     * e sem webhook com identificador. (Os três casos já são
+     * bloqueados antes da heurística; a checagem aqui deixa a exceção
+     * explícita e segura se a ordem mudar.)
      */
     private fun isBenignUrl(token: String): Boolean =
         BENIGN_URL_RE.matches(token) &&
             !USERINFO_URL_RE.containsMatchIn(token) &&
-            !URL_SECRET_QUERY_RE.containsMatchIn(token)
+            !URL_SECRET_QUERY_RE.containsMatchIn(token) &&
+            !WEBHOOK_RE.containsMatchIn(token)
 
     /** Dígitos verificadores do CPF; repetidos (111.111.111-11) não valem. */
     private fun validCpf(digits: String): Boolean {
@@ -514,6 +544,155 @@ data class PanelItem(
     val isImage: Boolean get() = kind == "image"
 }
 
+/**
+ * Comparação de `agent_version` (campo de `/info`) para o R7-3.
+ * Versão ausente ou ilegível é "antiga" (fail-closed): sem certeza da
+ * versão, a prévia nunca vira texto completo em cache.
+ */
+object AgentVersion {
+    /** Primeira versão em que `truncated=false` garante prévia íntegra. */
+    const val PREVIEW_IS_FULL_SINCE = "1.2.0"
+
+    private val VERSION_RE =
+        Regex("^v?(\\d+)(?:\\.(\\d+))?(?:\\.(\\d+))?(?:[-+].*)?$")
+
+    fun isAtLeast(version: String?, minimum: String): Boolean {
+        val parsed = parse(version) ?: return false
+        val floor = parse(minimum) ?: return false
+        for (index in parsed.indices) {
+            if (parsed[index] != floor[index]) {
+                return parsed[index] > floor[index]
+            }
+        }
+        return true
+    }
+
+    private fun parse(version: String?): List<Int>? {
+        val match = VERSION_RE.matchEntire(version?.trim().orEmpty())
+            ?: return null
+        return match.groupValues.drop(1).map { part ->
+            if (part.isEmpty()) 0 else part.toIntOrNull() ?: return null
+        }
+    }
+}
+
+/**
+ * Cache em memória (sessão) do texto completo de itens do Mac (R7-3).
+ *
+ * Duas fontes, com certezas diferentes:
+ * - buscado: texto completo vindo de `GET /clipboard/{id}` nesta
+ *   sessão — íntegro em qualquer versão do agente;
+ * - prévia certa: na listagem, `truncated=false` com agente
+ *   >= [AgentVersion.PREVIEW_IS_FULL_SINCE] — só então a prévia é
+ *   certamente o texto inteiro. Agente antigo/desconhecido ou item
+ *   truncado: nada entra por esta fonte e a busca continua obrigatória.
+ *
+ * Chaveado por Mac dono + id (nunca vaza entre Macs), com teto de
+ * itens e de caracteres; item que sai da listagem sai do cache
+ * ([retain]). Nada aqui é persistido.
+ */
+class MacFullTextCache(
+    private val maxItems: Int = MAX_ITEMS,
+    private val maxChars: Int = MAX_CHARS,
+) {
+    private data class Entry(val text: String, val fromPreview: Boolean)
+
+    // LinkedHashMap em ordem de acesso: o mais velho sai primeiro.
+    private val entries = LinkedHashMap<String, Entry>(16, 0.75f, true)
+    private var totalChars = 0
+
+    fun get(ownerMacId: String?, macId: Long?): String? {
+        if (ownerMacId == null || macId == null) return null
+        return entries[key(ownerMacId, macId)]?.text
+    }
+
+    /** Texto completo já buscado na sessão: sempre pode ficar. */
+    fun putFetched(ownerMacId: String?, macId: Long?, text: String) {
+        if (ownerMacId == null || macId == null) return
+        put(key(ownerMacId, macId), Entry(text, fromPreview = false))
+    }
+
+    /**
+     * Sincroniza a fonte "prévia" de um item listado. Devolve true se
+     * a prévia entrou (ou já havia texto buscado). Se a prévia deixou
+     * de ser certa (truncou, agente antigo/desconhecido), a entrada
+     * derivada da prévia sai; a buscada fica.
+     */
+    fun syncPreview(
+        ownerMacId: String?,
+        macId: Long?,
+        preview: String,
+        truncated: Boolean,
+        agentVersion: String?,
+    ): Boolean {
+        if (ownerMacId == null || macId == null) return false
+        val entryKey = key(ownerMacId, macId)
+        val existing = entries[entryKey]
+        if (existing != null && !existing.fromPreview) return true
+        val certain = !truncated && preview.isNotEmpty() &&
+            AgentVersion.isAtLeast(
+                agentVersion,
+                AgentVersion.PREVIEW_IS_FULL_SINCE,
+            )
+        if (!certain) {
+            if (existing != null) remove(entryKey)
+            return false
+        }
+        put(entryKey, Entry(preview, fromPreview = true))
+        return entries.containsKey(entryKey)
+    }
+
+    fun remove(ownerMacId: String?, macId: Long?) {
+        if (ownerMacId == null || macId == null) return
+        remove(key(ownerMacId, macId))
+    }
+
+    /** Só sobrevivem itens ainda listados deste Mac. */
+    fun retain(ownerMacId: String?, liveMacIds: Set<Long>) {
+        if (ownerMacId == null) return
+        val prefix = keyPrefix(ownerMacId)
+        val liveKeys = liveMacIds.map { key(ownerMacId, it) }.toSet()
+        val stale = entries.keys.filter {
+            it.startsWith(prefix) && it !in liveKeys
+        }
+        stale.forEach { remove(it) }
+    }
+
+    fun clear() {
+        entries.clear()
+        totalChars = 0
+    }
+
+    private fun put(entryKey: String, entry: Entry) {
+        remove(entryKey)
+        if (entry.text.length > maxChars) return
+        entries[entryKey] = entry
+        totalChars += entry.text.length
+        while (entries.isNotEmpty() &&
+            (entries.size > maxItems || totalChars > maxChars)
+        ) {
+            remove(entries.keys.first())
+        }
+    }
+
+    private fun remove(entryKey: String) {
+        entries.remove(entryKey)?.let { totalChars -= it.text.length }
+    }
+
+    // Comprimento do dono na chave: prefixo de um Mac nunca casa com
+    // a chave de outro, mesmo se um id contiver ":".
+    private fun keyPrefix(ownerMacId: String): String =
+        "${ownerMacId.length}:$ownerMacId:"
+
+    private fun key(ownerMacId: String, macId: Long): String =
+        keyPrefix(ownerMacId) + macId
+
+    companion object {
+        const val MAX_ITEMS = 200
+        const val MAX_CHARS = 4 * 1024 * 1024
+    }
+}
+
 object ClipboardPanelLogic {
     /** Busca sem diferenciar maiúsculas; imagens ficam fora da busca. */
     fun filter(items: List<PanelItem>, query: String): List<PanelItem> {
@@ -536,22 +715,35 @@ object ClipboardPanelLogic {
     }
 
     /**
-     * Decide a colagem. Item do Mac SEMPRE busca o texto completo antes
-     * de colar: a prévia troca quebras de linha por espaço (e corta em
-     * 200 caracteres), então colar a prévia corrompe texto curto de
-     * várias linhas mesmo sem `truncated`. Se a busca falhar, não cola.
-     * A prévia nunca é conteúdo — só item local (fullText) cola direto.
+     * Decide a colagem. A prévia nunca é conteúdo: ela troca quebras
+     * de linha por espaço (e corta em 200 caracteres), então colar a
+     * prévia corrompe texto curto de várias linhas mesmo sem
+     * `truncated`.
+     *
+     * Item local (fullText, sem macId) cola direto. Item do Mac cola
+     * direto só com texto completo em cache na sessão
+     * ([cachedFullText], ver [MacFullTextCache]: prévia certa de
+     * agente >= 1.2.0 ou texto já buscado) — é o que permite colar
+     * com o Mac em repouso. Sem cache, busca o texto completo; se a
+     * busca falhar, não cola. `fullText` de item do Mac é ignorado de
+     * propósito: quem decide é o cache, não um item capturado velho.
      */
     fun decidePaste(
         item: PanelItem,
         passwordField: Boolean,
         fetchedFullText: String? = null,
         fetchAttempted: Boolean = false,
+        cachedFullText: String? = null,
     ): PasteDecision {
         if (passwordField) return PasteDecision.BlockedPassword
-        val local = item.fullText
-        if (local != null) return PasteDecision.Paste(local)
-        val macId = item.macId ?: return PasteDecision.FailedNoPaste
+        val macId = item.macId
+        if (macId == null) {
+            val local = item.fullText ?: return PasteDecision.FailedNoPaste
+            return PasteDecision.Paste(local)
+        }
+        if (cachedFullText != null) {
+            return PasteDecision.Paste(cachedFullText)
+        }
         if (!fetchAttempted) return PasteDecision.FetchFull(macId)
         val fetched = fetchedFullText ?: return PasteDecision.FailedNoPaste
         return PasteDecision.Paste(fetched)

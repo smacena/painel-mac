@@ -46,7 +46,13 @@ from .config import (
     modify_config,
 )
 from .devices import DeviceStore, PairingManager
-from .pairing import local_ip, print_pairing
+from .log_rotation import (
+    ERR_LOG_MAX_BYTES,
+    LAUNCHD_LOG_NAMES,
+    rotate_launchd_logs,
+    rotate_oversized_log,
+)
+from .pairing import pairing_host, print_pairing
 from .server import CLEAR_REQUEST_FILE, create_app
 
 logger = logging.getLogger("painelmac")
@@ -151,53 +157,16 @@ def log_file_path() -> Path:
     return Path.home() / "Library" / "Logs" / "painel-mac" / "agent.log"
 
 
-# agent.err.log/agent.out.log são o StandardErrorPath/StandardOutPath
-# do launchd (install.sh): sem rotação própria, um crash-loop os faria
-# crescer sem limite (N6). Na inicialização, acima de 1 MB cada um vira
-# .1 (um backup, 0600), igual ao app-agent.log do app da barra de menus.
-ERR_LOG_MAX_BYTES = 1024 * 1024
-LAUNCHD_LOG_NAMES = ("agent.err.log", "agent.out.log")
-
-
-def rotate_oversized_log(path: Path, max_bytes: int = ERR_LOG_MAX_BYTES) -> bool:
-    """Renomeia ``path`` para ``path.1`` se passar de ``max_bytes``.
-
-    Mantém um único backup (o .1 anterior é substituído) com
-    permissão 0600. Devolve True se rotacionou. Nunca levanta:
-    problema de log não pode impedir o agente de subir.
-    """
-    try:
-        if path.stat().st_size <= max_bytes:
-            return False
-    except OSError:
-        return False
-    backup = path.with_name(path.name + ".1")
-    try:
-        backup.unlink(missing_ok=True)
-        path.replace(backup)
-    except OSError:
-        return False
-    with contextlib.suppress(OSError):
-        os.chmod(backup, 0o600)
-    return True
-
-
-def rotate_launchd_logs() -> None:
-    """Rotaciona agent.err.log e agent.out.log se passarem de 1 MB (N6).
-
-    O caminho do launchd é fixo (~/Library/Logs/painel-mac/), mesmo
-    com PAINELMAC_HOME definido (o install.sh grava a variável no
-    plist, mas os StandardErrorPath/StandardOutPath continuam lá); a
-    pasta de logs atual cobre o caso PAINELMAC_HOME (demo/testes). O
-    conjunto deduplica quando os dois caminhos coincidem.
-    """
-    directories = {
-        Path.home() / "Library" / "Logs" / "painel-mac",
-        log_file_path().parent,
-    }
-    for directory in directories:
-        for name in LAUNCHD_LOG_NAMES:
-            rotate_oversized_log(directory / name)
+# agent.err.log/agent.out.log (StandardErrorPath/StandardOutPath do
+# launchd) têm rotação própria em log_rotation.py (N6/R7-9: copiar
+# para .1 e truncar, nunca renomear). Reexportados aqui porque a CLI
+# e os testes já importavam esses nomes de __main__.
+__all__ = [
+    "ERR_LOG_MAX_BYTES",
+    "LAUNCHD_LOG_NAMES",
+    "rotate_launchd_logs",
+    "rotate_oversized_log",
+]
 
 
 def setup_logging() -> Path:
@@ -533,7 +502,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         demo=bool(args.demo),
     )
     scheme = "https" if config.tls.enabled else "http"
-    print(f"Painel Mac {__version__} em {scheme}://{local_ip()}:{config.port}/")
+    host, has_network = pairing_host()
+    print(f"Painel Mac {__version__} em {scheme}://{host}:{config.port}/")
+    if not has_network:
+        print("Aviso: Mac sem rede local — usando o nome .local até a rede voltar.")
     if args.demo:
         # A demo tem home temporário próprio: `painelmac pair` em outro
         # terminal gravaria no home REAL e o POST /pair daria 401. O

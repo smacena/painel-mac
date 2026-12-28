@@ -33,8 +33,8 @@ android {
         // comportamento em aparelho real (só o CI/device prova).
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.3.0"
         // Fire HD pode ser 32 bits; sem x86.
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
@@ -113,6 +113,20 @@ android {
             // legítimos; stringResource não serve fora de @Composable.
             "LocalContextGetResourceValueCall",
         )
+    }
+    testOptions {
+        unitTests {
+            all {
+                // R7-2: casos compartilhados do filtro de segredos
+                // (contracts/secret_cases.json na raiz do repo, fora
+                // de android/). O teste unitário lê o arquivo direto
+                // deste caminho; sem ele, o teste falha (não pula).
+                systemProperty(
+                    "painelmac.contractsDir",
+                    rootProject.file("../contracts").absolutePath,
+                )
+            }
+        }
     }
 }
 

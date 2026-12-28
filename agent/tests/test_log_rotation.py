@@ -1,12 +1,16 @@
-"""Rotação dos logs do launchd na inicialização (N6).
+"""Rotação dos logs do launchd (N6, corrigida na R7-9).
 
 O StandardErrorPath/StandardOutPath do launchd não têm rotação
 própria: sem teto, um crash-loop faria agent.err.log e agent.out.log
-crescerem sem limite. Acima de 1 MB, a inicialização (setup_logging)
-renomeia cada um para .1, mantendo um único backup com permissão 0600.
+crescerem sem limite. Acima de 1 MB, o conteúdo é copiado para .1
+(um backup, 0600) e o original é TRUNCADO, nunca renomeado — o
+launchd já abriu o arquivo (acréscimo) antes de o agente rodar, e
+renomear faria o processo em execução seguir escrevendo no .1.
+A verificação roda na inicialização e periodicamente no poll local.
 """
 
 import logging
+import os
 import stat
 from pathlib import Path
 
@@ -39,11 +43,17 @@ def test_oversized_log_rotates_keeping_one_private_backup(tmp_path):
     err.write_bytes(b"y" * (ERR_LOG_MAX_BYTES + 1))
     err.chmod(0o644)
 
+    inode = err.stat().st_ino
     assert rotate_oversized_log(err) is True
 
-    assert not err.exists()  # o launchd recria na próxima subida
+    # R7-9: original continua existindo (mesmo inode), truncado a
+    # zero; o conteúdo foi para o .1. Nada de renomear.
+    assert err.exists()
+    assert err.stat().st_ino == inode
+    assert err.stat().st_size == 0
     assert backup.read_bytes() == b"y" * (ERR_LOG_MAX_BYTES + 1)
     assert stat.S_IMODE(backup.stat().st_mode) == 0o600
+    assert stat.S_IMODE(err.stat().st_mode) == 0o600
     # Um backup só: nada de .2 acumulando.
     assert not (tmp_path / "agent.err.log.2").exists()
 
@@ -62,7 +72,7 @@ def test_setup_logging_rotates_err_log_in_log_dir(tmp_path, monkeypatch):
     previous = root.handlers
     try:
         setup_logging()
-        assert not err.exists()
+        assert err.exists() and err.stat().st_size == 0  # truncado (R7-9)
         assert (log_dir / "agent.err.log.1").stat().st_size == ERR_LOG_MAX_BYTES + 1
     finally:
         for handler in root.handlers:
@@ -87,7 +97,8 @@ def test_setup_logging_rotates_out_log_too(tmp_path, monkeypatch):
     previous = root.handlers
     try:
         setup_logging()
-        assert not out.exists()
+        assert out.exists() and out.stat().st_size == 0  # truncado (R7-9)
+        assert stat.S_IMODE(out.stat().st_mode) == 0o600
         backup = log_dir / "agent.out.log.1"
         assert backup.stat().st_size == ERR_LOG_MAX_BYTES + 1
         assert stat.S_IMODE(backup.stat().st_mode) == 0o600
@@ -98,3 +109,78 @@ def test_setup_logging_rotates_out_log_too(tmp_path, monkeypatch):
         for handler in root.handlers:
             handler.close()
         root.handlers = previous
+
+
+def test_open_append_descriptor_writes_from_start_after_rotation(tmp_path):
+    # R7-9, o coração do achado: o launchd mantém o arquivo aberto em
+    # modo de acréscimo. Após copiar+truncar, a próxima escrita desse
+    # descritor cai no início do original — não no .1, sem buraco.
+    err = tmp_path / "agent.err.log"
+    err.write_bytes(b"y" * (ERR_LOG_MAX_BYTES + 1))
+    fd = os.open(err, os.O_WRONLY | os.O_APPEND)
+    try:
+        assert rotate_oversized_log(err) is True
+        os.write(fd, b"linha nova\n")
+    finally:
+        os.close(fd)
+    assert err.read_bytes() == b"linha nova\n"
+    backup = tmp_path / "agent.err.log.1"
+    assert backup.stat().st_size == ERR_LOG_MAX_BYTES + 1
+    assert b"linha nova" not in backup.read_bytes()
+
+
+def test_small_log_permission_is_tightened(tmp_path):
+    err = tmp_path / "agent.err.log"
+    err.write_bytes(b"erro\n")
+    err.chmod(0o644)
+    assert rotate_oversized_log(err) is False
+    assert err.read_bytes() == b"erro\n"
+    assert stat.S_IMODE(err.stat().st_mode) == 0o600
+
+
+def test_symlink_log_is_never_followed_or_truncated(tmp_path):
+    target = tmp_path / "alvo.txt"
+    target.write_bytes(b"y" * (ERR_LOG_MAX_BYTES + 1))
+    err = tmp_path / "agent.err.log"
+    err.symlink_to(target)
+    assert rotate_oversized_log(err) is False
+    assert target.stat().st_size == ERR_LOG_MAX_BYTES + 1
+    assert not (tmp_path / "agent.err.log.1").exists()
+
+
+def test_rotation_failure_never_raises_and_keeps_original(tmp_path):
+    # .1 como diretório: substituir falha; original fica intacto,
+    # sem temporário vazado e sem exceção.
+    err = tmp_path / "agent.err.log"
+    err.write_bytes(b"y" * (ERR_LOG_MAX_BYTES + 1))
+    (tmp_path / "agent.err.log.1").mkdir()
+    assert rotate_oversized_log(err) is False
+    assert err.stat().st_size == ERR_LOG_MAX_BYTES + 1
+    assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+    # Diretório no lugar do log e caminho impossível também não levantam.
+    assert rotate_oversized_log(tmp_path) is False
+    assert rotate_oversized_log(tmp_path / "sem" / "pasta" / "agent.err.log") is False
+
+
+async def test_periodic_rotation_check_in_local_poll(tmp_path, monkeypatch):
+    # R7-9: o poll local reverifica periodicamente (não só na subida),
+    # respeitando o intervalo; na demo não mexe nos logs reais.
+    from conftest import make_app
+
+    from painelmac.server import state as state_module
+
+    app = make_app(tmp_path, monkeypatch)
+    state = app.state.painelmac
+    calls = []
+    monkeypatch.setattr(
+        state_module, "rotate_launchd_logs", lambda: calls.append(1)
+    )
+    assert await state._maybe_rotate_launchd_logs(now=1000.0) is True
+    assert await state._maybe_rotate_launchd_logs(now=1001.0) is False
+    assert calls == [1]
+    later = 1000.0 + state_module.LOG_ROTATION_CHECK_SECONDS
+    assert await state._maybe_rotate_launchd_logs(now=later) is True
+    assert calls == [1, 1]
+    state.demo = True
+    assert await state._maybe_rotate_launchd_logs(now=later + 9999.0) is False
+    assert calls == [1, 1]

@@ -708,10 +708,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                message: "Saída inesperada do agente:\n\n\(output)")
                 return
             }
+            let offlineWarning = Self.offlinePairingWarning(for: pairURL)
             let alert = NSAlert()
             alert.messageText = "Código de pareamento"
             alert.informativeText = """
-                \(code)
+                \(code)\(offlineWarning)
 
                 Escaneie o QR com o app do tablet (Adicionar Mac) ou
                 digite este código nele (Adicionar Mac → Manual).
@@ -739,6 +740,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 _ = pasteboard.setData(Data(), forType: concealed)
             }
         }
+    }
+
+    /// Aviso de Mac sem rede local (R7-6). A CLI embutida não expõe
+    /// um campo "sem rede" na saída que esta janela lê, então a
+    /// detecção é pelo host da URL do QR: com rede, o agente põe o
+    /// IP local anunciável; sem rede, põe o nome .local (antes era
+    /// 127.0.0.1, sem aviso nenhum). Loopback, 0.0.0.0 e link-local
+    /// (169.254.x.x, DHCP ainda sem resposta) também não são
+    /// alcançáveis pelo tablet — mesmo critério de
+    /// is_announceable_ip no agente. Se um dia o agente passar a
+    /// usar .local também com rede, este aviso precisa mudar junto.
+    /// Sem pairURL (QR ausente) não há host para julgar: sem aviso,
+    /// e a linha "Endereço:" continua visível na janela.
+    private static func offlinePairingWarning(for pairURL: String?) -> String {
+        guard let pairURL,
+              let rawHost = URLComponents(string: pairURL)?
+                  .queryItems?.first(where: { $0.name == "host" })?
+                  .value?.lowercased()
+        else { return "" }
+        let host = rawHost.hasSuffix(".")
+            ? String(rawHost.dropLast()) : rawHost
+        let offline = host == "localhost" || host == "0.0.0.0"
+            || host.hasPrefix("127.") || host.hasPrefix("169.254.")
+            || host.hasSuffix(".local")
+        guard offline else { return "" }
+        return "\n\n⚠ Mac sem rede local — conecte ao Wi-Fi e gere "
+            + "um novo código pelo menu. Sem rede, o tablet não "
+            + "alcança este Mac, então este QR/código não vai "
+            + "funcionar agora."
     }
 
     /// QR desenhado com CoreImage (CIQRCodeGenerator), ampliado sem

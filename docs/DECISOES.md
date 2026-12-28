@@ -373,3 +373,20 @@ Registradas durante a geração (20/12/2026), conforme a seção 17 da spec.
   valer. (c) Temperatura é recurso só de Mac Intel: em Apple Silicon
   é informado indisponível e a documentação não manda criar regra de
   `sudoers` para um amostrador que não existe lá.
+
+- **Rodada 7 (auditoria v4, 2026-12-28).** Versão 1.3.0 (Android
+  `versionCode` 4). Decisões novas: (a) os casos do filtro de
+  segredos vivem em `contracts/secret_cases.json`, lidos pelos dois
+  lados, com segredos falsos em `parts` para o secret scanning não
+  bloquear o push; (b) a exceção do CVE-2026-137940 do Pillow tem
+  prazo automático — o CI falha quando houver versão corrigida no
+  PyPI, em vez de data de revisão manual; (c) sem rede local o QR
+  de pareamento usa o nome `.local` do hostname do sistema (não o
+  `machine_name` configurado), porque é esse nome que o Bonjour
+  resolve; (d) rotação de log copia e trunca no mesmo inode, nunca
+  renomeia, para o descritor do `launchd` continuar limitado;
+  (e) `POST /api/v1/pair` com `Authorization` válido substitui o
+  dispositivo sem contar no limite — adição compatível ao contrato
+  `api_version` 1, RateLimiter intacto (429 prévio continua valendo
+  mesmo com token válido). R7-7 (assets da v1.0.0) e R7-10
+  (Dependabot) fora desta rodada.

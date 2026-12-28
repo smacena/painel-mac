@@ -3,6 +3,35 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 versionamento [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.3.0] - 2026-12-28
+
+Rodada 7, da auditoria v4 (itens R7-1 a R7-6, R7-8, R7-9 e R7-11;
+R7-7 e R7-10 fora desta rodada). Versão declarada 1.3.0 no agente,
+no Android (`versionCode` 4) e no bundle do app do Mac; o README
+aponta o download para a estável `v1.3.0`.
+
+### Corrigido
+- **R7-1:** o teste de fumaça do teclado no CI falha em vez de ser
+  pulado em silêncio (`strictSmoke=true` + trava de `skipped`).
+- **R7-2/R7-4/R7-5:** filtro de segredos igual no agente e no
+  Android, com casos compartilhados em
+  `contracts/secret_cases.json`; caminho só com 2+ barras ou
+  extensão conhecida e sem `+`/`=`; webhooks Slack/Discord
+  bloqueiam.
+- **R7-3:** item curto do Mac cola/fixa/exibe com o Mac em repouso
+  (cache em memória da prévia certamente completa e dos textos já
+  buscados); prévia truncada nunca é conteúdo.
+- **R7-6:** pareamento sem rede usa o nome `.local` e avisa "Mac
+  sem rede local" (CLI, banner e janela do app do Mac); nenhum QR
+  com `127.0.0.1`.
+- **R7-8:** o CI falha quando houver Pillow corrigido no PyPI,
+  obrigando remover a exceção do CVE-2026-137940.
+- **R7-9:** rotação de log copia para `.1` e trunca o original,
+  limitando também o processo em execução, com verificação
+  periódica.
+- **R7-11:** re-parear o mesmo aparelho com o token atual substitui
+  o dispositivo antigo sem contar no limite de 10.
+
 ## [1.2.0] - 2026-12-27
 
 Rodada 6, da auditoria v3 (itens N8–N19, mais as pontas que faltavam

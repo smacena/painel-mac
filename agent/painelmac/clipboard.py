@@ -46,11 +46,21 @@ _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 # Todos os padrões têm quantificadores limitados e prefixos fixos: a busca
 # é linear no tamanho do texto (sem ReDoS). O JWT é validado à mão abaixo.
 _SECRET_PREFIX_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{8,256}|ghp_[A-Za-z0-9]{10,256}"
-    r"|gho_[A-Za-z0-9]{10,256}|github_pat_[A-Za-z0-9_]{10,256})"
+    r"(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{8,256}"
+    r"|sk_(?:live|test)_[A-Za-z0-9]{8,256}"
+    r"|ghp_[A-Za-z0-9]{10,256}|gho_[A-Za-z0-9]{10,256}"
+    r"|github_pat_[A-Za-z0-9_]{10,256}"
+    r"|glpat-[A-Za-z0-9_-]{8,256}|npm_[A-Za-z0-9]{10,256}"
+    r"|AIza[A-Za-z0-9_-]{10,256})"
 )
 _AWS_RE = re.compile(r"AKIA[0-9A-Z]{16}")
 _SLACK_RE = re.compile(r"(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{8,256}")
+# URL de webhook carrega o segredo no caminho (R7-5): o host sozinho,
+# sem identificadores depois da barra, é só documentação e passa.
+_WEBHOOK_RE = re.compile(
+    r"(?i)(?:hooks\.slack\.com/services/|discord\.com/api/webhooks/)"
+    r"[A-Za-z0-9_-]{4,256}(?:/[A-Za-z0-9._-]{4,256}){0,3}"
+)
 # URL com credencial longa na query (token/secret/key/auth/api_key/...);
 # senha na query conta mesmo curta. Valor curto (ex.: ?token=abc12) não é
 # credencial plausível e continua passando, como antes.
@@ -240,11 +250,25 @@ def _contains_secret_hex(text: str, *, from_terminal: bool) -> bool:
 
 
 def _is_path_or_filename(token: str) -> bool:
-    """Caminho (/..., ~/...) ou nome de arquivo com extensão conhecida."""
+    """Caminho ou nome de arquivo com extensão conhecida (R7-4).
+
+    Uma única barra não basta: segredo em base64 começando com ``/``
+    passava como caminho. Caminho absoluto só com 2+ barras ou
+    extensão conhecida, e ``+``/``=`` (cara de base64) derrubam a
+    exceção em qualquer forma — caminho de verdade com esses sinais
+    é raro, e falso positivo aqui só perde um item do histórico.
+    """
+    if "+" in token or "=" in token:
+        return False
     if token.startswith("~/"):
         return True
-    if token.startswith("/") and not token.startswith("//"):
+    if (
+        token.startswith("/")
+        and not token.startswith("//")
+        and token.count("/") >= 2
+    ):
         return True
+    # Uma barra só: cai para a checagem de extensão conhecida abaixo.
     basename = token.rsplit("/", 1)[-1]
     stem, dot, extension = basename.rpartition(".")
     return bool(
@@ -264,6 +288,7 @@ def _is_benign_url(token: str) -> bool:
         _BENIGN_URL_RE.match(token)
         and not _USERINFO_URL_RE.search(token)
         and not _URL_SECRET_QUERY_RE.search(token)
+        and not _WEBHOOK_RE.search(token)
     )
 
 
@@ -288,6 +313,8 @@ def looks_like_secret(
     if _URL_SECRET_QUERY_RE.search(stripped):
         return True
     if _AWS_RE.search(stripped) or _SLACK_RE.search(stripped):
+        return True
+    if _WEBHOOK_RE.search(stripped):
         return True
     if _PRIVATE_KEY_RE.search(stripped) or _looks_like_jwt(stripped):
         return True
