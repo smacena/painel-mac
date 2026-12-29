@@ -52,7 +52,7 @@ class SmokeTest {
         ActivityScenario.launch(MainActivity::class.java).use {
             val add = waitForText("Adicionar Mac")
             requireOrAssume(
-                "botão Adicionar Mac ausente (aparelho já pareado?)",
+                "botão Adicionar Mac ausente; visível: " + visibleTexts(),
                 add != null,
             )
             assertTrue(
@@ -115,7 +115,7 @@ class ImeSmokeTest {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 val add = waitForText("Adicionar Mac")
                 requireOrAssume(
-                    "botão Adicionar Mac ausente (aparelho já pareado?)",
+                    "botão Adicionar Mac ausente; visível: " + visibleTexts(),
                     add != null,
                 )
                 assertTrue(clickNodeOrParent(add!!))
@@ -226,4 +226,20 @@ private fun shell(command: String): String {
     return ParcelFileDescriptor.AutoCloseInputStream(descriptor)
         .bufferedReader()
         .readText()
+}
+
+/** Textos visíveis em todas as janelas, p/ diagnóstico de falha. */
+private fun visibleTexts(): String {
+    val texts = mutableListOf<String>()
+    fun walk(node: AccessibilityNodeInfo) {
+        node.text?.toString()?.takeIf { it.isNotBlank() }
+            ?.let { texts += it }
+        node.contentDescription?.toString()
+            ?.takeIf { it.isNotBlank() }?.let { texts += "[$it]" }
+        for (i in 0 until node.childCount) {
+            node.getChild(i)?.let { walk(it) }
+        }
+    }
+    uiAutomation().windows.mapNotNull { it.root }.forEach { walk(it) }
+    return texts.distinct().take(40).joinToString(" | ")
 }
