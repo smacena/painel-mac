@@ -49,6 +49,7 @@ class SmokeTest {
 
     @Test
     fun navegaParaAdicionarMac() {
+        wakeAndUnlock()
         ActivityScenario.launch(MainActivity::class.java).use {
             val add = waitForText("Adicionar Mac")
             requireOrAssume(
@@ -112,6 +113,7 @@ class ImeSmokeTest {
                 shell("settings get secure default_input_method").trim(),
             )
 
+            wakeAndUnlock()
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 val add = waitForText("Adicionar Mac")
                 requireOrAssume(
@@ -242,4 +244,12 @@ private fun visibleTexts(): String {
     }
     uiAutomation().windows.mapNotNull { it.root }.forEach { walk(it) }
     return texts.distinct().take(40).joinToString(" | ")
+}
+
+/** Emulador pode nascer com tela apagada/bloqueada: árvore vazia. */
+private fun wakeAndUnlock() {
+    runCatching { shell("input keyevent 224") } // WAKEUP
+    runCatching { shell("wm dismiss-keyguard") }
+    runCatching { shell("input keyevent 82") } // MENU (desbloqueio simples)
+    Thread.sleep(1_000)
 }
