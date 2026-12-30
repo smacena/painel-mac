@@ -11,8 +11,10 @@ import br.dev.painelmac.diagnostics.DiagLog
 import br.dev.painelmac.domain.ClipboardPanelLogic
 import br.dev.painelmac.domain.Dedupe
 import br.dev.painelmac.domain.ClipboardSnapshotMerge
+import br.dev.painelmac.domain.ClipboardClosePolicy
 import br.dev.painelmac.domain.ClipboardTab
 import br.dev.painelmac.domain.MacClipboardState
+import br.dev.painelmac.domain.MacFullTextCache
 import br.dev.painelmac.domain.PanelItem
 import br.dev.painelmac.domain.ReconnectPolicy
 import java.time.Instant
@@ -166,6 +168,13 @@ class ClipboardPanelViewModel(
     private var loadGeneration = 0L
     private val eventAddedIds = mutableSetOf<Long>()
     private val eventRemovedIds = mutableSetOf<Long>()
+    // R7-3: texto completo em memória da sessão (prévia certa de
+    // agente >= 1.2.0 ou texto já buscado), para colar/fixar/exibir
+    // com o Mac inacessível. `agentVersion` vem de /info na listagem;
+    // desconhecida = agente antigo (busca obrigatória).
+    private val fullTextCache = MacFullTextCache()
+    private var agentVersion: String? = null
+    private var agentVersionSocketKey: String? = null
 
     /** O serviço informa o campo atual; capturado no toque de cada item. */
     var targetSnapshotProvider: (() -> PasteTarget?)? = null
@@ -217,6 +226,9 @@ class ClipboardPanelViewModel(
                 loadGeneration++
                 eventAddedIds.clear()
                 eventRemovedIds.clear()
+                fullTextCache.clear()
+                agentVersion = null
+                agentVersionSocketKey = null
                 macItemsRaw = emptyList()
                 thumbnailsInFlight.clear()
                 thumbnailsFailed.clear()
@@ -366,7 +378,36 @@ class ClipboardPanelViewModel(
                     val serverIds = serverItems.map { it.id }.toSet()
                     eventAddedIds.retainAll { it !in serverIds }
                     eventRemovedIds.retainAll { it in serverIds }
+                    // R7-3: versão do agente (/info) decide se a prévia
+                    // não truncada já é o texto completo. Publica a
+                    // lista primeiro (com a versão já conhecida) e só
+                    // então busca /info — Mac alcançável, pois a lista
+                    // veio; se a versão mudar, republica e o cache
+                    // preenche. Se /info falhar, mantém a versão
+                    // conhecida deste endpoint — sem nenhuma, vale
+                    // "agente antigo" e a busca do texto completo
+                    // continua obrigatória.
+                    if (agentVersionSocketKey != currentMac.socketKey) {
+                        agentVersion = null
+                        agentVersionSocketKey = currentMac.socketKey
+                    }
                     publishMacItems()
+                    val info = try {
+                        container.apiClient.info(currentMac)
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    }
+                    if (generation != loadGeneration ||
+                        mac?.socketKey != currentMac.socketKey
+                    ) {
+                        return@withLock
+                    }
+                    if (info is ApiResult.Success &&
+                        info.data.agentVersion != agentVersion
+                    ) {
+                        agentVersion = info.data.agentVersion
+                        publishMacItems()
+                    }
                 }
                 is ApiResult.Disabled -> {
                     _state.update {
@@ -376,6 +417,18 @@ class ClipboardPanelViewModel(
                 ApiResult.Unauthorized -> {
                     _state.update {
                         it.copy(macState = MacClipboardState.UNAUTHORIZED)
+                    }
+                }
+                is ApiResult.NetworkError -> {
+                    // Certificado mudou não é "sem conexão": parear de novo.
+                    _state.update {
+                        it.copy(
+                            macState = if (result.certificateChanged) {
+                                MacClipboardState.CERTIFICATE_CHANGED
+                            } else {
+                                MacClipboardState.OFFLINE
+                            },
+                        )
                     }
                 }
                 else -> {
@@ -451,24 +504,26 @@ class ClipboardPanelViewModel(
                                 }
                                 is ClipboardSocketEvent.Closed -> {
                                     closedCode = event.code
-                                    when (event.code) {
-                                        4401 -> _state.update {
-                                            it.copy(
-                                                macState = MacClipboardState
-                                                    .UNAUTHORIZED,
-                                            )
+                                    ClipboardClosePolicy.stateFor(event.code)
+                                        ?.let { closedState ->
+                                            _state.update {
+                                                it.copy(
+                                                    macState = closedState,
+                                                )
+                                            }
                                         }
-                                        4409 -> _state.update {
-                                            it.copy(
-                                                macState = MacClipboardState
-                                                    .DISABLED,
-                                            )
-                                        }
-                                    }
                                 }
                                 is ClipboardSocketEvent.Failure -> {
                                     if (event.configError) {
                                         configFailure = true
+                                    }
+                                    if (event.certificateChanged) {
+                                        _state.update {
+                                            it.copy(
+                                                macState = MacClipboardState
+                                                    .CERTIFICATE_CHANGED,
+                                            )
+                                        }
                                     }
                                     if (_state.value.macState ==
                                         MacClipboardState.READY ||
@@ -490,8 +545,10 @@ class ClipboardPanelViewModel(
                         throw error
                     }
                 }
-                if (closedCode == 4401 || closedCode == 4409 ||
-                    configFailure
+                val terminalCode = closedCode
+                if (configFailure ||
+                    (terminalCode != null &&
+                        !ClipboardClosePolicy.shouldReconnect(terminalCode))
                 ) {
                     return@launch
                 }
@@ -510,6 +567,21 @@ class ClipboardPanelViewModel(
         macItemsRaw = Dedupe.by(macItemsRaw) { it.id }.take(MAX_MAC_ITEMS)
         val items = macItemsRaw.map { dto -> dto.toPanelItem() }
         val ownerId = mac?.id
+        // R7-3: guarda a prévia certa já na listagem (e em evento do
+        // socket) e expulsa do cache item que saiu da lista — remoção,
+        // limpeza e teto de itens valem também para o texto completo.
+        macItemsRaw.forEach { dto ->
+            if (dto.kind != "image") {
+                fullTextCache.syncPreview(
+                    ownerMacId = ownerId,
+                    macId = dto.id,
+                    preview = dto.preview,
+                    truncated = dto.truncated,
+                    agentVersion = agentVersion,
+                )
+            }
+        }
+        fullTextCache.retain(ownerId, macItemsRaw.map { it.id }.toSet())
         val liveKeys = macItemsRaw
             .filter { it.kind == "image" }
             .map { "$ownerId:${it.id}" }
@@ -638,6 +710,9 @@ class ClipboardPanelViewModel(
         when (val decision = ClipboardPanelLogic.decidePaste(
             item = item,
             passwordField = _state.value.passwordField,
+            // R7-3: com texto completo em cache, cola mesmo com o Mac
+            // inacessível; sem cache, busca (nunca cola a prévia).
+            cachedFullText = fullTextCache.get(item.ownerMacId, item.macId),
         )) {
             is ClipboardPanelLogic.PasteDecision.Paste ->
                 _pasteEvents.tryEmit(
@@ -675,7 +750,13 @@ class ClipboardPanelViewModel(
                         ownerMac, macId,
                     )
                 ) {
-                    is ApiResult.Success -> result.data.text
+                    is ApiResult.Success -> {
+                        // R7-3: buscado uma vez, fica na sessão.
+                        fullTextCache.putFetched(
+                            ownerMacId, macId, result.data.text,
+                        )
+                        result.data.text
+                    }
                     else -> null
                 }
             }
@@ -698,6 +779,7 @@ class ClipboardPanelViewModel(
                 passwordField = _state.value.passwordField,
                 fetchedFullText = fetched,
                 fetchAttempted = true,
+                cachedFullText = fullTextCache.get(ownerMacId, macId),
             )) {
                 is ClipboardPanelLogic.PasteDecision.Paste ->
                     _pasteEvents.tryEmit(
@@ -787,6 +869,7 @@ class ClipboardPanelViewModel(
                         ownerMac, macId,
                     )) {
                         is ApiResult.Success -> {
+                            fullTextCache.remove(ownerMac.id, macId)
                             if (mac?.id == ownerMac.id) {
                                 macItemsRaw = macItemsRaw
                                     .filterNot { it.id == macId }
@@ -873,6 +956,7 @@ class ClipboardPanelViewModel(
                     }
                     when (container.apiClient.clipboardClear(ownerMac)) {
                         is ApiResult.Success -> {
+                            fullTextCache.retain(ownerMac.id, emptySet())
                             if (mac?.id == ownerMac.id) {
                                 macItemsRaw = emptyList()
                                 publishMacItems()
@@ -957,17 +1041,30 @@ class ClipboardPanelViewModel(
         _state.update { it.copy(message = message) }
     }
 
+    /**
+     * Texto completo para fixar/exibir. A prévia achata quebras de
+     * linha, então usá-la como conteúdo corrompe até texto curto
+     * (mesmo sem truncated): item do Mac usa o cache da sessão
+     * (R7-3) ou busca no agente — e o buscado entra no cache. Falhou
+     * sem cache, devolve null e quem chamou não fixa/exibe a prévia.
+     * `fullText` só vale para item local (sem macId).
+     */
     private suspend fun resolveFullText(item: PanelItem): String? {
-        item.fullText?.let { return it }
-        if (!item.truncated) return item.preview
+        val macId = item.macId
+        if (macId == null) return item.fullText
         val ownerMacId = item.ownerMacId ?: return null
-        val macId = item.macId ?: return null
+        fullTextCache.get(ownerMacId, macId)?.let { return it }
         val ownerMac = container.settingsStore.settings.first()
             .macById(ownerMacId) ?: return null
         return when (
             val result = container.apiClient.clipboardItem(ownerMac, macId)
         ) {
-            is ApiResult.Success -> result.data.text
+            is ApiResult.Success -> {
+                fullTextCache.putFetched(
+                    ownerMacId, macId, result.data.text,
+                )
+                result.data.text
+            }
             else -> null
         }
     }

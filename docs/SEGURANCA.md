@@ -86,9 +86,12 @@ próprio agente) e revogar dispositivos (o cadastro do próprio agente).
   revogação. Trate o token como senha e revogue aparelhos perdidos com
   `painelmac devices revoke <id>`.
 - O painel web guarda o token no `localStorage` daquele navegador.
-- Temperatura via `powermetrics` (opcional, desligado) exige regra de
-  sudoers restrita a esse comando; confira o caminho com
-  `which powermetrics` antes de criar a regra.
+- Temperatura via `powermetrics` (opcional, desligado) só funciona em
+  Mac **Intel** (amostrador `smc`): em Apple Silicon o agente informa
+  o recurso como indisponível e nenhuma regra de sudoers resolve —
+  não crie regra para isso. Em Intel, a regra deve ser restrita a
+  esse comando; confira o caminho com `which powermetrics` antes de
+  criá-la.
 
 ## Logs antigos e atualização
 

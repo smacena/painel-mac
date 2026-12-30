@@ -61,6 +61,12 @@ data class SamplePoint(
 data class DashboardState(
     val mac: MacDevice? = null,
     val connection: ConnectionState = ConnectionState.DISCONNECTED,
+    /**
+     * Fingerprint TLS não confere: certificado do Mac mudou e a saída é
+     * parear de novo. Separado de [connection] para a UI não mostrar
+     * "Sem conexão" nesse caso.
+     */
+    val certificateChanged: Boolean = false,
     val stats: StatsDto? = null,
     val info: InfoDto? = null,
     val buffer: List<SamplePoint> = emptyList(),
@@ -565,6 +571,11 @@ class MacRepository(
                                 val result = machineFailure(gen)
                                 shouldReconnect = result?.first ?: false
                                 if (event.configError) terminal = true
+                                if (event.certificateChanged) {
+                                    _state.update {
+                                        it.copy(certificateChanged = true)
+                                    }
+                                }
                                 DiagLog.log("WS falhou: ${event.message}")
                             }
                         }
@@ -619,6 +630,11 @@ class MacRepository(
                 is ApiResult.NetworkError -> {
                     if (!isCurrent(gen)) return
                     machineFailure(gen)
+                    if (result.certificateChanged) {
+                        _state.update {
+                            it.copy(certificateChanged = true)
+                        }
+                    }
                     if (result.configError) {
                         markTerminal(gen)
                         DiagLog.log("HTTP erro de configuração: terminal")
@@ -678,6 +694,7 @@ class MacRepository(
                 } else {
                     current.copy(
                         connection = ConnectionState.CONNECTED,
+                        certificateChanged = false,
                         stats = stats,
                         buffer = (current.buffer + point).takeLast(MAX_BUFFER),
                         lastUpdatedMs = now,

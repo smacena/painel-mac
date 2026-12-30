@@ -53,8 +53,11 @@ import br.dev.painelmac.PainelMacApp
 import br.dev.painelmac.R
 import br.dev.painelmac.data.local.AppSettings
 import br.dev.painelmac.data.model.MacDevice
+import br.dev.painelmac.data.remote.ApiResult
 import br.dev.painelmac.domain.Dedupe
+import br.dev.painelmac.domain.MacName
 import br.dev.painelmac.ui.components.EmptyState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -64,6 +67,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class DevicesViewModel(
     private val container: br.dev.painelmac.AppContainer,
@@ -112,8 +116,37 @@ class DevicesViewModel(
         }
     }
 
-    fun remove(mac: MacDevice) {
-        // Para o stream desse Mac antes de apagar os dados locais.
+    /**
+     * Remover tenta revogar este aparelho no Mac antes de apagar o
+     * local (senão os dispositivos se acumulam até o limite). Se o Mac
+     * estiver inacessível, nada é apagado: [onRevokeFailed] avisa e a
+     * UI oferece apagar só neste aparelho ([removeLocalOnly]). Token já
+     * inválido (Unauthorized) conta como revogado. Sem deviceId não há
+     * o que revogar por aqui — a UI avisa que é só local.
+     */
+    fun remove(mac: MacDevice, onRevokeFailed: () -> Unit) {
+        container.appScope.launch {
+            val deviceId = mac.deviceId
+            val revoked = if (deviceId == null) {
+                true
+            } else {
+                when (container.apiClient.revokeDevice(mac, deviceId)) {
+                    is ApiResult.Success, ApiResult.Unauthorized -> true
+                    else -> false
+                }
+            }
+            if (revoked) {
+                // Para o stream desse Mac antes de apagar os dados locais.
+                container.repository.onMacRemoved(mac.id)
+                container.settingsStore.removeMac(mac.id)
+            } else {
+                withContext(Dispatchers.Main) { onRevokeFailed() }
+            }
+        }
+    }
+
+    /** Apaga só os dados locais, ciente de que o acesso continua no Mac. */
+    fun removeLocalOnly(mac: MacDevice) {
         container.repository.onMacRemoved(mac.id)
         viewModelScope.launch {
             container.settingsStore.removeMac(mac.id)
@@ -162,6 +195,7 @@ fun DevicesScreen(
 
     var renameTarget by remember { mutableStateOf<MacDevice?>(null) }
     var removeTarget by remember { mutableStateOf<MacDevice?>(null) }
+    var removeLocalOnlyTarget by remember { mutableStateOf<MacDevice?>(null) }
 
     // Sugestão única do modo painel em tela grande.
     val configuration = LocalConfiguration.current
@@ -285,7 +319,9 @@ fun DevicesScreen(
             text = {
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it },
+                    // Corta em 80 e tira controle já no campo (a gravação
+                    // repete o corte): nome longo não faz o Mac sumir.
+                    onValueChange = { name = MacName.sanitizeInput(it) },
                     label = { Text(stringResource(R.string.mac_name_label)) },
                     singleLine = true,
                 )
@@ -306,18 +342,57 @@ fun DevicesScreen(
         )
     }
 
+    removeLocalOnlyTarget?.let { mac ->
+        AlertDialog(
+            onDismissRequest = { removeLocalOnlyTarget = null },
+            title = {
+                Text(stringResource(R.string.paired_forget_failed_title))
+            },
+            text = {
+                Text(stringResource(R.string.paired_forget_failed_message))
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.removeLocalOnly(mac)
+                        removeLocalOnlyTarget = null
+                    },
+                ) { Text(stringResource(R.string.paired_forget_local_only)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { removeLocalOnlyTarget = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
     removeTarget?.let { mac ->
         AlertDialog(
             onDismissRequest = { removeTarget = null },
             title = {
                 Text(stringResource(R.string.mac_remove_title, mac.name))
             },
-            text = { Text(stringResource(R.string.mac_remove_message)) },
+            text = {
+                Text(
+                    stringResource(
+                        if (mac.deviceId == null) {
+                            // Sem deviceId não dá para revogar no Mac:
+                            // avisa que é só local e o acesso continua.
+                            R.string.paired_forget_local_only_message
+                        } else {
+                            R.string.mac_remove_message
+                        },
+                    ),
+                )
+            },
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.remove(mac)
                         removeTarget = null
+                        viewModel.remove(mac) {
+                            removeLocalOnlyTarget = mac
+                        }
                     },
                 ) { Text(stringResource(R.string.remove)) }
             },

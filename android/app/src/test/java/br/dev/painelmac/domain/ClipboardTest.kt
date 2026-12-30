@@ -233,6 +233,35 @@ class ClipboardPanelLogicTest {
     }
 
     @Test
+    fun `item curto do mac sem truncar busca completo e nao cola previa`() {
+        // Prévia achata quebras de linha: "linha 1 linha 2" não pode ser
+        // colado no lugar do original de duas linhas, mesmo curto.
+        val item = macItem(9, "linha 1 linha 2", truncated = false)
+        assertEquals(
+            ClipboardPanelLogic.PasteDecision.FetchFull(9),
+            ClipboardPanelLogic.decidePaste(item, passwordField = false),
+        )
+        assertEquals(
+            ClipboardPanelLogic.PasteDecision.FailedNoPaste,
+            ClipboardPanelLogic.decidePaste(
+                item,
+                passwordField = false,
+                fetchedFullText = null,
+                fetchAttempted = true,
+            ),
+        )
+        assertEquals(
+            ClipboardPanelLogic.PasteDecision.Paste("linha 1\nlinha 2"),
+            ClipboardPanelLogic.decidePaste(
+                item,
+                passwordField = false,
+                fetchedFullText = "linha 1\nlinha 2",
+                fetchAttempted = true,
+            ),
+        )
+    }
+
+    @Test
     fun `campo de senha bloqueia e item local cola direto`() {
         val local = PanelItem(
             key = "phone:1", macId = null, localId = "1", kind = "text",
@@ -363,6 +392,170 @@ class ClipboardSnapshotMergeTest {
     }
 }
 
+class PhoneHistoryRestoreExpiredTest {
+
+    @Test
+    fun `restore conta expirados descartados para regravar arquivo`() {
+        val now = PhoneHistory.EXPIRE_MS + 10_000
+        val history = PhoneHistory()
+        val expired = history.restorePhone(
+            listOf(
+                PhoneClipboardItem("old", "item expirado", 1_000),
+                PhoneClipboardItem("new", "item vigente", now - 1_000),
+            ),
+            now,
+        )
+        assertEquals(1, expired)
+        assertEquals(
+            listOf("item vigente"),
+            history.phoneItems(now).map { it.text },
+        )
+        // Sem expirado, nada a regravar.
+        val clean = PhoneHistory()
+        assertEquals(
+            0,
+            clean.restorePhone(
+                listOf(PhoneClipboardItem("a", "item vigente", now - 1_000)),
+                now,
+            ),
+        )
+    }
+}
+
+class ClipboardClosePolicyTest {
+
+    @Test
+    fun `4401 vira nao autorizado sem reconectar`() {
+        assertEquals(
+            MacClipboardState.UNAUTHORIZED,
+            ClipboardClosePolicy.stateFor(4401),
+        )
+        assertFalse(ClipboardClosePolicy.shouldReconnect(4401))
+    }
+
+    @Test
+    fun `4409 vira desativado no mac sem reconectar`() {
+        assertEquals(
+            MacClipboardState.DISABLED,
+            ClipboardClosePolicy.stateFor(4409),
+        )
+        assertFalse(ClipboardClosePolicy.shouldReconnect(4409))
+    }
+
+    @Test
+    fun `4429 e 1013 reconectam com espera longa`() {
+        assertNull(ClipboardClosePolicy.stateFor(4429))
+        assertNull(ClipboardClosePolicy.stateFor(1013))
+        assertTrue(ClipboardClosePolicy.shouldReconnect(4429))
+        assertTrue(ClipboardClosePolicy.shouldReconnect(1013))
+        assertEquals(30_000L, ReconnectPolicy.closeDelayMs(4429, 0))
+        assertEquals(60_000L, ReconnectPolicy.closeDelayMs(1013, 1))
+    }
+}
+
+/**
+ * Mesmos casos do agente (agent/tests/test_clipboard_filter.py, N2/N3):
+ * caminho/nome de arquivo/URL sem credencial entram; prefixos, URL com
+ * credencial, CPF e cartão válidos não. Segredos falsos por concatenação.
+ */
+class ClipboardFilterAgentCasesTest {
+
+    @Test
+    fun `caminhos nomes de arquivo e urls benignas entram`() {
+        val normal = listOf(
+            "/Users/a/Documents/Relatorio2026_final-v2.pdf",
+            "~/projetos/app-v2/README.md",
+            "/Users/sandro/Documentos/Relatorio2026-final-v2",
+            "~/Documentos2026",
+            "Relatorio2026_final-v2.pdf",
+            "backup-fotos2026.tar.gz",
+            "planilha-orcamento2026.xlsx",
+            "https://exemplo.com/artigo-2026?ref=abc123def456",
+            "www.exemplo.com/artigo-2026-final",
+            "https://exemplo.com/x?token=abc12",
+        )
+        for (text in normal) {
+            assertFalse(text, ClipboardFilter.looksLikeSecret(text))
+        }
+    }
+
+    @Test
+    fun `segredos conhecidos continuam bloqueados`() {
+        val secrets = listOf(
+            "sk-a" + "bc123def456ghi789jkl012",
+            "ghp_" + "abc123def456ghi789jkl012mno345",
+            "AIza" + "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6",
+            "sk_" + "live_abc123def456ghi789jkl012",
+            "npm_" + "abc123def456ghi789jkl012mno345pqr678",
+            "Auth" + "orization: Bearer abc123def456ghi789",
+            "API_" + "KEY=abc123def456ghi789",
+            "http" + "s://usuario:segredo123@exemplo.com/x",
+            "http" + "s://exemplo.com/cb?token=abc123def456ghi789jkl",
+            "http" + "s://exemplo.com/x?auth=abc123def456ghi789jkl",
+            "http" + "s://exemplo.com/x?key=abc123def456ghi789jkl",
+            "http" + "s://exemplo.com/x?password=segredo123",
+            "aB3d" + "E5gH7jK9mN1pQ3rS5t",
+            "/Use" + "rs/a/Documents/token=abc123def456ghi789",
+        )
+        for (secret in secrets) {
+            assertTrue(secret, ClipboardFilter.looksLikeSecret(secret))
+        }
+    }
+
+    @Test
+    fun `cpf e cartao validos sao ignorados`() {
+        val secrets = listOf(
+            "123.456.789-09",
+            "12345678909",
+            "meu CPF é 123.456.789-09, anota aí",
+            "4111 1111 1111 1111",
+            "4111-1111-1111-1111",
+            "4111111111111111",
+            "378282246310005",
+            "cartão 4111 1111 1111 1111 para a compra",
+        )
+        for (secret in secrets) {
+            assertTrue(secret, ClipboardFilter.looksLikeSecret(secret))
+        }
+    }
+
+    @Test
+    fun `numericos invalidos e telefone entram`() {
+        val normal = listOf(
+            "123.456.789-00",
+            "12345678900",
+            "111.111.111-11",
+            "4111 1111 1111 1112",
+            "4111111111111112",
+            "+55 11 98765-4321",
+        )
+        for (text in normal) {
+            assertFalse(text, ClipboardFilter.looksLikeSecret(text))
+        }
+    }
+
+    @Test
+    fun `hash de commit solto entra e com contexto nao`() {
+        val hash = "abcdef0123456789abcdef0123456789abcdef01"
+        assertFalse(ClipboardFilter.looksLikeSecret(hash))
+        assertFalse(ClipboardFilter.looksLikeSecret("commit $hash ok"))
+        assertTrue(ClipboardFilter.looksLikeSecret("meu token é $hash"))
+        assertTrue(ClipboardFilter.looksLikeSecret("$hash (secret)"))
+        assertTrue(ClipboardFilter.looksLikeSecret("key $hash"))
+        val far = "token " + "palavra comum ".repeat(10) + hash
+        assertFalse(ClipboardFilter.looksLikeSecret(far))
+        // 64 hex continua bloqueado como antes.
+        assertTrue(
+            ClipboardFilter.looksLikeSecret("0123456789abcdef".repeat(4)),
+        )
+        assertTrue(
+            ClipboardFilter.looksLikeSecret(
+                "hash: " + "0123456789abcdef".repeat(4),
+            ),
+        )
+    }
+}
+
 class PhoneHistoryRollbackTest {
 
     @Test
@@ -381,6 +574,267 @@ class PhoneHistoryRollbackTest {
         assertEquals(
             listOf("fixado texto"),
             history.pinnedItems().map { it.text },
+        )
+    }
+}
+
+/**
+ * Rodada 7 (R7-2/R7-4/R7-5), lado Android: prefixos no meio de frase,
+ * exceção de caminho estreitada e webhooks. Os casos compartilhados
+ * com o agente vivem em contracts/secret_cases.json
+ * (SecretCasesContractTest); aqui ficam os casos locais do Android.
+ * Segredos falsos por concatenação.
+ */
+class ClipboardFilterRound7Test {
+
+    @Test
+    fun `prefixos conhecidos no meio de frase sao bloqueados`() {
+        val secrets = listOf(
+            "minha chave é sk_" + "live_abc123def456ghi789jkl012 ok",
+            "usa sk_" + "test_abc123def456ghi789jkl012 no ambiente",
+            "token glpat-" + "abc123def456ghi789jkl",
+            "npm_" + "abc123def456ghi789jkl012mno345pqr678 publicado",
+            "chave AIza" + "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6 aqui",
+        )
+        for (secret in secrets) {
+            assertTrue(secret, ClipboardFilter.looksLikeSecret(secret))
+        }
+    }
+
+    @Test
+    fun `segredo comecando com barra nao e caminho`() {
+        val secrets = listOf(
+            "/" + "K7MDENG+bPxRfiCYEXAMPLEKEYwJalrXUtnFEMI",
+            "/" + "K7MDENGbPxRfiCYEXAMPLEKEYwJalrXUtnFEMI123",
+            "/Users/a/" + "arquivo+2026-final-v2.pdf",
+            "/Users/a/" + "relatorio=2026-final-v2.pdf",
+        )
+        for (secret in secrets) {
+            assertTrue(secret, ClipboardFilter.looksLikeSecret(secret))
+        }
+    }
+
+    @Test
+    fun `caminho de verdade continua entrando`() {
+        val normal = listOf(
+            "/relatorio2026-final.pdf",
+            "/Users/sandro/Documentos/Relatorio2026-final-v2",
+            "~/projetos/app-v2/README.md",
+            "/usr/local/bin/python3",
+            "pasta/arquivo2026-final.pdf",
+        )
+        for (text in normal) {
+            assertFalse(text, ClipboardFilter.looksLikeSecret(text))
+        }
+    }
+
+    @Test
+    fun `webhook com identificador e bloqueado`() {
+        val secrets = listOf(
+            "https://hooks.slack.com/services/" +
+                "T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX",
+            "webhook: https://discord.com/api/webhooks/" +
+                "123456789012345678/abcDEF123456-_ghi789",
+            "hooks.slack.com/services/" + "T12345678",
+            "discord.com/api/webhooks/" + "123456789012345678",
+        )
+        for (secret in secrets) {
+            assertTrue(secret, ClipboardFilter.looksLikeSecret(secret))
+        }
+    }
+
+    @Test
+    fun `url base de webhook sem identificador entra`() {
+        val normal = listOf(
+            "https://hooks.slack.com/services/",
+            "https://discord.com/api/webhooks/",
+            "a documentação de hooks.slack.com/services/ explica",
+        )
+        for (text in normal) {
+            assertFalse(text, ClipboardFilter.looksLikeSecret(text))
+        }
+    }
+}
+
+/**
+ * Rodada 7 (R7-3): cache em memória do texto completo. Item curto de
+ * agente >= 1.2.0 cola com o Mac inacessível; prévia de agente antigo
+ * ou truncada nunca cola sem busca; texto já buscado fica na sessão.
+ */
+class MacFullTextCacheTest {
+
+    private fun macItem(
+        id: Long,
+        preview: String,
+        truncated: Boolean = false,
+        fullText: String? = null,
+    ) = PanelItem(
+        key = "mac:$id",
+        macId = id,
+        localId = null,
+        kind = "text",
+        preview = preview,
+        fullText = fullText,
+        truncated = truncated,
+        sourceApp = "Safari",
+        timestampMs = 0,
+        ownerMacId = "mac-1",
+    )
+
+    @Test
+    fun `versao do agente compara e ilegivel e antiga`() {
+        assertTrue(AgentVersion.isAtLeast("1.2.0", "1.2.0"))
+        assertTrue(AgentVersion.isAtLeast("1.2", "1.2.0"))
+        assertTrue(AgentVersion.isAtLeast("1.10.0", "1.2.0"))
+        assertTrue(AgentVersion.isAtLeast("2.0.0", "1.2.0"))
+        assertFalse(AgentVersion.isAtLeast("1.1.9", "1.2.0"))
+        assertFalse(AgentVersion.isAtLeast("1.0.0", "1.2.0"))
+        assertFalse(AgentVersion.isAtLeast("", "1.2.0"))
+        assertFalse(AgentVersion.isAtLeast(null, "1.2.0"))
+        assertFalse(AgentVersion.isAtLeast("desconhecida", "1.2.0"))
+    }
+
+    @Test
+    fun `previa certa so com agente novo e sem truncar`() {
+        val cache = MacFullTextCache()
+        assertTrue(
+            cache.syncPreview("mac-1", 1, "oi mundo", false, "1.2.0"),
+        )
+        assertEquals("oi mundo", cache.get("mac-1", 1))
+        // Agente antigo, versão desconhecida e truncado: não entra.
+        assertFalse(
+            cache.syncPreview("mac-1", 2, "oi mundo", false, "1.1.0"),
+        )
+        assertFalse(cache.syncPreview("mac-1", 3, "oi mundo", false, null))
+        assertFalse(
+            cache.syncPreview("mac-1", 4, "prévia cortada", true, "1.2.0"),
+        )
+        assertNull(cache.get("mac-1", 2))
+        assertNull(cache.get("mac-1", 3))
+        assertNull(cache.get("mac-1", 4))
+    }
+
+    @Test
+    fun `previa que deixa de ser certa sai e buscado fica`() {
+        val cache = MacFullTextCache()
+        cache.syncPreview("mac-1", 1, "texto curto", false, "1.2.0")
+        cache.putFetched("mac-1", 2, "linha 1\nlinha 2")
+        // Listagem seguinte: item 1 truncou, agente do item 2 é antigo.
+        assertFalse(
+            cache.syncPreview("mac-1", 1, "texto curto", true, "1.2.0"),
+        )
+        assertTrue(
+            cache.syncPreview("mac-1", 2, "linha 1 linha 2", false, "1.0.0"),
+        )
+        assertNull(cache.get("mac-1", 1))
+        assertEquals("linha 1\nlinha 2", cache.get("mac-1", 2))
+    }
+
+    @Test
+    fun `cache nao vaza entre macs e retain expulsa removido`() {
+        val cache = MacFullTextCache()
+        cache.putFetched("mac-1", 1, "do primeiro")
+        cache.putFetched("mac-2", 1, "do segundo")
+        cache.putFetched("mac-1", 2, "removido depois")
+        assertEquals("do primeiro", cache.get("mac-1", 1))
+        assertEquals("do segundo", cache.get("mac-2", 1))
+        cache.retain("mac-1", setOf(1L))
+        assertEquals("do primeiro", cache.get("mac-1", 1))
+        assertNull(cache.get("mac-1", 2))
+        assertEquals("do segundo", cache.get("mac-2", 1))
+        cache.remove("mac-2", 1)
+        assertNull(cache.get("mac-2", 1))
+        cache.clear()
+        assertNull(cache.get("mac-1", 1))
+    }
+
+    @Test
+    fun `cache respeita teto de itens e de caracteres`() {
+        val cache = MacFullTextCache(maxItems = 2, maxChars = 10)
+        cache.putFetched("mac-1", 1, "12345")
+        cache.putFetched("mac-1", 2, "67890")
+        cache.putFetched("mac-1", 3, "abcde")
+        assertNull(cache.get("mac-1", 1))
+        assertEquals("67890", cache.get("mac-1", 2))
+        assertEquals("abcde", cache.get("mac-1", 3))
+        // Item maior que o teto inteiro não entra.
+        cache.putFetched("mac-1", 4, "x".repeat(11))
+        assertNull(cache.get("mac-1", 4))
+    }
+
+    @Test
+    fun `item curto em cache cola com mac inacessivel`() {
+        val cache = MacFullTextCache()
+        cache.syncPreview("mac-1", 7, "comprar leite", false, "1.2.0")
+        val item = macItem(7, "comprar leite")
+        assertEquals(
+            ClipboardPanelLogic.PasteDecision.Paste("comprar leite"),
+            ClipboardPanelLogic.decidePaste(
+                item,
+                passwordField = false,
+                cachedFullText = cache.get("mac-1", 7),
+            ),
+        )
+    }
+
+    @Test
+    fun `varias linhas nunca buscado nao cola previa`() {
+        val cache = MacFullTextCache()
+        // Agente antigo: prévia achatada não entra no cache.
+        cache.syncPreview("mac-1", 9, "linha 1 linha 2", false, "1.1.0")
+        val item = macItem(9, "linha 1 linha 2")
+        assertEquals(
+            ClipboardPanelLogic.PasteDecision.FetchFull(9),
+            ClipboardPanelLogic.decidePaste(
+                item,
+                passwordField = false,
+                cachedFullText = cache.get("mac-1", 9),
+            ),
+        )
+        // Mac inacessível (busca falhou): não cola a prévia.
+        assertEquals(
+            ClipboardPanelLogic.PasteDecision.FailedNoPaste,
+            ClipboardPanelLogic.decidePaste(
+                item,
+                passwordField = false,
+                fetchedFullText = null,
+                fetchAttempted = true,
+                cachedFullText = cache.get("mac-1", 9),
+            ),
+        )
+        // Depois de buscado uma vez, o completo fica na sessão.
+        cache.putFetched("mac-1", 9, "linha 1\nlinha 2")
+        assertEquals(
+            ClipboardPanelLogic.PasteDecision.Paste("linha 1\nlinha 2"),
+            ClipboardPanelLogic.decidePaste(
+                item,
+                passwordField = false,
+                cachedFullText = cache.get("mac-1", 9),
+            ),
+        )
+    }
+
+    @Test
+    fun `campo de senha bloqueia mesmo com cache`() {
+        val item = macItem(7, "comprar leite")
+        assertEquals(
+            ClipboardPanelLogic.PasteDecision.BlockedPassword,
+            ClipboardPanelLogic.decidePaste(
+                item,
+                passwordField = true,
+                cachedFullText = "comprar leite",
+            ),
+        )
+    }
+
+    @Test
+    fun `fullText de item do mac nao substitui cache`() {
+        // Item capturado velho com fullText preenchido não cola direto:
+        // quem decide é o cache da sessão ou a busca.
+        val item = macItem(7, "prévia", fullText = "prévia")
+        assertEquals(
+            ClipboardPanelLogic.PasteDecision.FetchFull(7),
+            ClipboardPanelLogic.decidePaste(item, passwordField = false),
         )
     }
 }

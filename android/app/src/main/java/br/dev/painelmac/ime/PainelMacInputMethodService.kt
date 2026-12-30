@@ -145,10 +145,17 @@ class PainelMacInputMethodService :
         super.onDestroy()
     }
 
+    /** DESTROYED é terminal: callbacks tardios não podem sair dele. */
+    private fun moveLifecycle(state: Lifecycle.State) {
+        if (lifecycleRegistry.currentState != Lifecycle.State.DESTROYED) {
+            lifecycleRegistry.currentState = state
+        }
+    }
+
     override fun onEvaluateFullscreenMode(): Boolean = false
 
     override fun onCreateInputView(): View {
-        lifecycleRegistry.currentState = Lifecycle.State.STARTED
+        moveLifecycle(Lifecycle.State.STARTED)
         val composeView = ComposeView(this).apply {
             setViewTreeLifecycleOwner(this@PainelMacInputMethodService)
             setViewTreeViewModelStoreOwner(this@PainelMacInputMethodService)
@@ -183,7 +190,7 @@ class PainelMacInputMethodService :
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        lifecycleRegistry.currentState = Lifecycle.State.RESUMED
+        moveLifecycle(Lifecycle.State.RESUMED)
         inputViewShown = true
         currentEditorInfo = info
         panelViewModel.onPanelShown(
@@ -195,7 +202,7 @@ class PainelMacInputMethodService :
 
     override fun onFinishInputView(finishingInput: Boolean) {
         inputViewShown = false
-        lifecycleRegistry.currentState = Lifecycle.State.STARTED
+        moveLifecycle(Lifecycle.State.STARTED)
         panelViewModel.onPanelHidden()
         super.onFinishInputView(finishingInput)
     }

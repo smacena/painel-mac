@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from painelmac.__main__ import (
     SensitiveQueryFilter,
     _http_json,
+    _temperature_diagnosis,
     build_parser,
     cmd_clipboard,
     cmd_devices,
@@ -256,6 +257,48 @@ def test_cmd_diagnose(home, capsys):
     assert "Porta configurada: 59999" in out
     assert "Porta respondendo localmente: não" in out
     assert "token" not in out.lower().split("configuração:")[1].splitlines()[0]
+
+
+# --------------------------------------------------------------- N16/N17
+def test_temperature_diagnosis_explains_arm64():
+    config = Config(enable_temperature=True)
+    line = _temperature_diagnosis(config, machine="arm64", system="Darwin")
+    assert "Apple Silicon" in line
+    assert "features.temperature=false" in line
+    assert "enable_temperature" in line
+    line = _temperature_diagnosis(config, machine="x86_64", system="Darwin")
+    assert "ligada" in line and "Intel" in line
+
+
+def test_status_and_diagnose_warn_about_tls_expiry(home, monkeypatch, capsys):
+    config = Config(port=59999, machine_name="Mac-de-Teste")
+    config.tls.enabled = True
+    save_config(config)
+    warning = (
+        "Certificado TLS expira em 10 dia(s) (2027-01-15); ao expirar, "
+        "um certificado novo será gerado, o fingerprint vai mudar e os "
+        "aparelhos pareados precisarão parear de novo."
+    )
+    monkeypatch.setattr("painelmac.tls.expiry_warning", lambda base=None: warning)
+    from datetime import UTC, datetime
+
+    monkeypatch.setattr(
+        "painelmac.tls.certificate_not_after",
+        lambda base=None: datetime(2027, 1, 15, tzinfo=UTC),
+    )
+    monkeypatch.setattr(
+        "painelmac.__main__._http_json",
+        lambda url, **k: {"name": "Mac-de-Teste", "version": "1.1.0"},
+    )
+    assert cmd_status(argparse.Namespace()) == 0
+    out = capsys.readouterr().out
+    assert "Aviso:" in out and "expira em 10 dia(s)" in out
+
+    assert cmd_diagnose(argparse.Namespace()) == 0
+    out = capsys.readouterr().out
+    assert "Certificado TLS expira em: 2027-01-15" in out
+    assert "Aviso:" in out and "parear de novo" in out
+    assert "Temperatura:" in out
 
 
 def test_cmd_tls_status_on_off(home, capsys):

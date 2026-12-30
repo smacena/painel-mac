@@ -314,3 +314,121 @@ def test_surrogates_in_pairing_do_not_500(tmp_path, monkeypatch):
     assert len(devices) == 1 and "\ud800" not in devices[0].name
     store.add_device("Novo aparelho")
     (tmp_path / "devices.json").read_bytes().decode("utf-8")
+
+
+# --------------------------------------------------------------- R7-11
+def test_replace_device_at_limit_in_store(tmp_path):
+    store = DeviceStore(base=tmp_path)
+    added = [store.add_device(f"Aparelho {i}", now=1000.0) for i in range(10)]
+    old_device, old_token = added[0]
+    assert store.find_by_token(old_token).device_id == old_device.device_id
+    assert store.find_by_token("token-invalido") is None
+    assert store.find_by_token("") is None
+
+    new_device, new_token = store.add_device(
+        "Mesmo aparelho", now=2000.0, replace_device_id=old_device.device_id
+    )
+    devices = store.list_devices()
+    assert len(devices) == 10  # substituiu, não somou
+    assert new_device.device_id != old_device.device_id
+    assert store.authenticate(old_token, now=2010.0) is None
+    assert store.authenticate(new_token, now=2010.0).device_id == (
+        new_device.device_id
+    )
+    # Os outros 9 continuam pareados.
+    assert {d.device_id for d in devices} == (
+        {d.device_id for d, _t in added[1:]} | {new_device.device_id}
+    )
+    # Substituir id inexistente com a casa cheia segue recusado.
+    with pytest.raises(DeviceLimitError):
+        store.add_device("Extra", replace_device_id="d_inexistente")
+
+
+def test_pair_with_valid_token_replaces_at_limit(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch)
+    store = DeviceStore()
+    added = [store.add_device(f"Aparelho {i}") for i in range(10)]
+    old_device, old_token = added[0]
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        code, _ = PairingManager().create_code()
+        response = client.post(
+            "/api/v1/pair",
+            json={"code": code, "device_name": "Mesmo aparelho"},
+            headers={"Authorization": f"Bearer {old_token}"},
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["api_version"] == 1  # contrato intacto
+        assert body["device_id"] != old_device.device_id
+        assert len(store.list_devices()) == 10
+        # Token antigo não autentica mais; o novo, sim.
+        assert client.get(
+            "/api/v1/devices",
+            headers={"Authorization": f"Bearer {old_token}"},
+        ).status_code == 401
+        assert client.get(
+            "/api/v1/devices",
+            headers={"Authorization": f"Bearer {body['token']}"},
+        ).status_code == 200
+
+
+def test_pair_with_invalid_or_absent_token_at_limit_unchanged(
+    tmp_path, monkeypatch
+):
+    app = make_app(tmp_path, monkeypatch)
+    store = DeviceStore()
+    for index in range(10):
+        store.add_device(f"Aparelho {index}")
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        code, _ = PairingManager().create_code()
+        for headers in ({}, {"Authorization": "Bearer token-invalido"}):
+            response = client.post(
+                "/api/v1/pair",
+                json={"code": code, "device_name": "Novo"},
+                headers=headers,
+            )
+            assert response.status_code == 409
+            assert response.json()["error"]["code"] == "device_limit"
+        # Código não foi consumido nas recusas (comportamento atual):
+        # revogando um, o mesmo código pareia.
+        assert store.revoke(store.list_devices()[0].device_id)
+        ok = client.post(
+            "/api/v1/pair", json={"code": code, "device_name": "Novo"}
+        )
+        assert ok.status_code == 200
+
+
+def test_pair_valid_token_wrong_code_keeps_old_device(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch)
+    store = DeviceStore()
+    added = [store.add_device(f"Aparelho {i}") for i in range(10)]
+    old_device, old_token = added[0]
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        PairingManager().create_code()
+        response = client.post(
+            "/api/v1/pair",
+            json={"code": "AAAA-AAAA", "device_name": "Mesmo aparelho"},
+            headers={"Authorization": f"Bearer {old_token}"},
+        )
+        assert response.status_code == 401
+        assert response.json()["error"]["code"] == "invalid_code"
+    # Código errado não revoga o aparelho antigo.
+    assert store.exists(old_device.device_id)
+    assert store.authenticate(old_token) is not None
+    assert len(store.list_devices()) == 10
+
+
+def test_pair_with_valid_token_below_limit_also_replaces(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch)
+    store = DeviceStore()
+    old_device, old_token = store.add_device("Aparelho")
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        code, _ = PairingManager().create_code()
+        response = client.post(
+            "/api/v1/pair",
+            json={"code": code, "device_name": "Aparelho"},
+            headers={"Authorization": f"Bearer {old_token}"},
+        )
+        assert response.status_code == 200, response.text
+    assert len(store.list_devices()) == 1  # substituiu, não duplicou
+    assert not store.exists(old_device.device_id)

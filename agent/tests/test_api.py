@@ -99,6 +99,24 @@ def test_info_stats_history_processes_shapes(env):
     assert processes["processes"][0]["pid"] > 0
 
 
+def test_info_temperature_feature_false_on_arm64(env, monkeypatch):
+    # N16: mesmo com enable_temperature ligado, arm64 informa false.
+    client, token, app = env
+    app.state.painelmac.config.enable_temperature = True
+    monkeypatch.setattr(
+        "painelmac.server.routes_metrics.temperature_supported",
+        lambda: False,
+    )
+    info = client.get("/api/v1/info", headers=auth(token)).json()
+    assert info["features"]["temperature"] is False
+    monkeypatch.setattr(
+        "painelmac.server.routes_metrics.temperature_supported",
+        lambda: True,
+    )
+    info = client.get("/api/v1/info", headers=auth(token)).json()
+    assert info["features"]["temperature"] is True
+
+
 def test_validation_422_format(env):
     client, token, _app = env
     for path in ("/api/v1/history?seconds=5", "/api/v1/history?max_points=9999",

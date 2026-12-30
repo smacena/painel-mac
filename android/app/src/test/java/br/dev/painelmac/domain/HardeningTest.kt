@@ -114,3 +114,71 @@ class SettingsRetryPolicyTest {
         assertEquals(1_000L, SettingsRetryPolicy.delayMs(-3))
     }
 }
+
+class MacNameTest {
+
+    @Test
+    fun `renomear com quinhentos caracteres corta em oitenta`() {
+        // Regressão N13: nome de 500 chars gravado cru fazia a leitura
+        // descartar o Mac; cortado em 80 ele sobrevive ao recarregar.
+        val cleaned = MacName.sanitize("a".repeat(500))
+        assertEquals(80, cleaned.length)
+        assertEquals(80, MacName.sanitizeInput("b".repeat(500)).length)
+    }
+
+    @Test
+    fun `remove controle e apara sem esvaziar`() {
+        assertEquals(
+            "Mac do Sandro",
+            MacName.sanitize("  Mac\u0000 do\u001f Sandro\u0007  "),
+        )
+        assertEquals("host.local", MacName.sanitize("   ", "host.local"))
+        assertEquals("", MacName.sanitize("\u0001\u0002"))
+        // Campo de texto: espaço entre palavras continua digitável.
+        assertEquals("Mac do ", MacName.sanitizeInput("Mac do "))
+    }
+}
+
+class PanelLockPolicyTest {
+
+    @Test
+    fun `showWhenLocked so com rota do painel visivel`() {
+        assertTrue(
+            PanelLockPolicy.showWhenLocked(
+                panelEnabled = true,
+                showWhenLockedSetting = true,
+                panelRouteVisible = true,
+            ),
+        )
+        // Sair do painel desativa, mesmo com modo painel ligado.
+        assertFalse(
+            PanelLockPolicy.showWhenLocked(
+                panelEnabled = true,
+                showWhenLockedSetting = true,
+                panelRouteVisible = false,
+            ),
+        )
+        assertFalse(
+            PanelLockPolicy.showWhenLocked(
+                panelEnabled = false,
+                showWhenLockedSetting = true,
+                panelRouteVisible = true,
+            ),
+        )
+        assertFalse(
+            PanelLockPolicy.showWhenLocked(
+                panelEnabled = true,
+                showWhenLockedSetting = false,
+                panelRouteVisible = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `reconhece rota do painel`() {
+        assertTrue(PanelLockPolicy.isPanelRoute("panel/{macId}"))
+        assertFalse(PanelLockPolicy.isPanelRoute("devices"))
+        assertFalse(PanelLockPolicy.isPanelRoute("panelSettings"))
+        assertFalse(PanelLockPolicy.isPanelRoute(null))
+    }
+}

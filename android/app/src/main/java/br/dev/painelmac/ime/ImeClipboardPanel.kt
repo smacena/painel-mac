@@ -333,6 +333,8 @@ private fun MacStateDot(macState: MacClipboardState) {
             MacClipboardState.OFFLINE -> R.string.ime_mac_offline
             MacClipboardState.DISABLED -> R.string.disabled
             MacClipboardState.UNAUTHORIZED -> R.string.conn_unauthorized
+            MacClipboardState.CERTIFICATE_CHANGED ->
+                R.string.conn_certificate_changed
             MacClipboardState.NO_MAC -> R.string.ime_no_mac
         },
     )
@@ -380,6 +382,26 @@ private fun PanelList(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(stringResource(R.string.ime_mac_unauthorized))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(onClick = onOpenApp) {
+                        Text(stringResource(R.string.ime_open_app))
+                    }
+                }
+                return
+            }
+            MacClipboardState.CERTIFICATE_CHANGED -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        stringResource(
+                            R.string.ime_mac_certificate_changed,
+                        ),
+                    )
                     Spacer(modifier = Modifier.height(8.dp))
                     Button(onClick = onOpenApp) {
                         Text(stringResource(R.string.ime_open_app))

@@ -37,7 +37,7 @@ A especificação completa está em [`docs/PAINEL-MAC-SPEC.md`](docs/PAINEL-MAC-
 
 ## Onde baixar (canais de release)
 
-- **[`v1.1.0`](https://github.com/smacena/painel-mac/releases/tag/v1.1.0)**
+- **[`v1.3.0`](https://github.com/smacena/painel-mac/releases/tag/v1.3.0)**
   — **release estável atual** (a que o GitHub marca como "Latest"):
   imutável, os arquivos dela nunca são substituídos. **Baixe daqui**
   no dia a dia (`PainelMac.dmg` + APK + `SHA256SUMS`).
@@ -61,7 +61,7 @@ pasta dos arquivos.
 ## Instalação no Mac (caminho principal: app)
 
 1. Baixe o **`PainelMac.dmg`** da release estável
-   **[`v1.1.0`](https://github.com/smacena/painel-mac/releases/tag/v1.1.0)**
+   **[`v1.3.0`](https://github.com/smacena/painel-mac/releases/tag/v1.3.0)**
    (o canal `latest` tem o build mais novo da `main`, ainda sem
    versão estável — ver "Onde baixar" acima).
 2. Abra o DMG e **arraste o PainelMac para Aplicativos**. Não rode de
@@ -130,10 +130,10 @@ painelmac tls status       # HTTPS opcional: on / off / status / regen
 
 ## Parear o tablet/celular
 
-1. No Mac: menu do PainelMac → **Mostrar código de pareamento…** (ou
-   `painelmac pair` no terminal, que também mostra o QR) — anote o
-   código `XXXX-XXXX` (vale 5 minutos, uma única vez) ou escaneie o QR
-   com o app.
+1. No Mac: menu do PainelMac → **Mostrar código de pareamento…** — a
+   janela mostra o código `XXXX-XXXX` (vale 5 minutos, uma única vez)
+   e o QR para escanear com o app. (Na instalação via `install.sh`,
+   `painelmac pair` no terminal mostra os dois.)
 2. No app: **Adicionar Mac** → escanear QR, escolher na rede (mDNS) ou
    digitar manualmente o endereço (o nome `.local` do seu Mac, ex.:
    `nome-do-mac.local`, ou o IP dele),
@@ -154,7 +154,7 @@ enquanto o código estiver válido.
 ## Instalar o app no Fire HD 8
 
 1. Baixe o APK da release estável
-   **[`v1.1.0`](https://github.com/smacena/painel-mac/releases/tag/v1.1.0)**
+   **[`v1.3.0`](https://github.com/smacena/painel-mac/releases/tag/v1.3.0)**
    (o canal `latest` tem o build mais novo da `main`). Normalmente é o
    `app-debug.apk`, assinado com a chave debug pública versionada no
    repositório — todo build usa a mesma chave, então ele atualiza por
@@ -262,6 +262,12 @@ agente (`painelmac tls on`), com certificado autoassinado fixado pelo QR.
   inacessível" vem desligado.
 - **Disco em 89%:** o alerta padrão de disco (90%) vai disparar em breve;
   ajuste o limite nas configurações do app se quiser.
+- **Temperatura não aparece (Apple Silicon):** esperado. A leitura usa o
+  amostrador `smc` do `powermetrics`, que só existe em Macs Intel — em
+  Apple Silicon (M1 em diante) o recurso fica desligado mesmo se
+  `enable_temperature` estiver ligado, e **não** adianta criar regra de
+  `sudoers`: não crie. Em Mac Intel, a regra restrita a esse comando
+  continua sendo o caminho (ver [`docs/SEGURANCA.md`](docs/SEGURANCA.md)).
 
 ## Desinstalar
 

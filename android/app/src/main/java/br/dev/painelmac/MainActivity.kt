@@ -31,6 +31,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import br.dev.painelmac.data.local.AppSettings
 import br.dev.painelmac.diagnostics.DiagLog
+import br.dev.painelmac.domain.PanelLockPolicy
 import br.dev.painelmac.domain.StreamConsumer
 import br.dev.painelmac.service.MonitorService
 import br.dev.painelmac.ui.dashboard.DashboardScreen
@@ -48,8 +49,9 @@ import br.dev.painelmac.ui.settings.PairedDevicesScreen
 import br.dev.painelmac.ui.settings.PanelSettingsScreen
 import br.dev.painelmac.ui.settings.SettingsScreen
 import br.dev.painelmac.ui.theme.PainelMacTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -65,6 +67,13 @@ class MainActivity : ComponentActivity() {
      */
     private val navigationRequest =
         androidx.compose.runtime.mutableStateOf<NavigationRequest?>(null)
+
+    /**
+     * Rota do painel visível agora (reportado pela navegação). O
+     * showWhenLocked só vale com o painel na tela: pareamento,
+     * configurações, dispositivos e processos exigem desbloqueio.
+     */
+    private val panelRouteVisible = MutableStateFlow(false)
     private var navigationNonce = 0L
     private var lastMonitorStartAttemptMs = 0L
 
@@ -77,8 +86,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val container = (application as PainelMacApp).container
-        applyShowWhenLocked(container)
         val openPanel = intent?.getBooleanExtra(EXTRA_OPEN_PANEL, false) ?: false
+        // Aberto direto no painel (widget/notificação) sobre a tela de
+        // bloqueio: já nasce podendo aparecer; a navegação confirma a
+        // rota em seguida e desliga ao sair do painel.
+        panelRouteVisible.value = openPanel
+        applyShowWhenLocked(container)
         val openMacId = intent?.getStringExtra(EXTRA_MAC_ID)
         setContent {
             val settingsState by container.settingsStore.settings
@@ -102,6 +115,9 @@ class MainActivity : ComponentActivity() {
                         openPanelOnStart = openPanel,
                         openMacIdOnStart = openMacId,
                         navigationRequest = navigationRequest.value,
+                        onPanelRouteVisible = { visible ->
+                            panelRouteVisible.value = visible
+                        },
                     )
                 }
             }
@@ -126,10 +142,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applyShowWhenLocked(container: AppContainer) {
-        // Reage a mudanças da configuração, não só à leitura inicial.
+        // Reage à configuração E à rota atual: só a rota do painel pode
+        // aparecer sobre a tela de bloqueio; sair dela desativa na hora.
         lifecycleScope.launch {
-            container.settingsStore.settings
-                .map { it.panel.enabled && it.panel.showWhenLocked }
+            combine(
+                container.settingsStore.settings,
+                panelRouteVisible,
+            ) { settings, panelVisible ->
+                PanelLockPolicy.showWhenLocked(
+                    panelEnabled = settings.panel.enabled,
+                    showWhenLockedSetting = settings.panel.showWhenLocked,
+                    panelRouteVisible = panelVisible,
+                )
+            }
                 .distinctUntilChanged()
                 .collect { show ->
                     if (Build.VERSION.SDK_INT >= 27) {
@@ -243,8 +268,18 @@ private fun AppNavigation(
     openPanelOnStart: Boolean,
     openMacIdOnStart: String?,
     navigationRequest: MainActivity.NavigationRequest? = null,
+    onPanelRouteVisible: (Boolean) -> Unit = {},
 ) {
     val navController = rememberNavController()
+
+    // Reporta se a rota visível é a do painel (showWhenLocked, N15).
+    LaunchedEffect(navController) {
+        navController.currentBackStackEntryFlow.collect { entry ->
+            onPanelRouteVisible(
+                PanelLockPolicy.isPanelRoute(entry.destination.route),
+            )
+        }
+    }
     var initialNavigationDone by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(settings.defaultMac?.id, settings.panel.enabled) {
