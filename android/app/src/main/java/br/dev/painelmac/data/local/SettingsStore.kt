@@ -16,6 +16,7 @@ import br.dev.painelmac.data.model.MacDevice
 import br.dev.painelmac.data.model.PainelJson
 import br.dev.painelmac.domain.AlertConfig
 import br.dev.painelmac.domain.AlertThresholds
+import br.dev.painelmac.domain.MacName
 import br.dev.painelmac.domain.PairingParser
 import br.dev.painelmac.domain.SettingsRetryPolicy
 import br.dev.painelmac.domain.TlsFingerprint
@@ -208,6 +209,15 @@ enum class AddMacResult {
 data class AddMacOutcome(
     val result: AddMacResult,
     val mac: MacDevice? = null,
+    /**
+     * deviceId do pareamento anterior substituído neste update (só
+     * quando o novo pareamento tem deviceId próprio e diferente):
+     * quem chamou revoga o anterior no Mac para os dispositivos não se
+     * acumularem até o limite. Null em ADDED e em update sem troca de
+     * identidade (ex.: token colado à mão, que pode ser do próprio
+     * deviceId anterior — revogar derrubaria a credencial recém-salva).
+     */
+    val previousDeviceId: String? = null,
 )
 
 /**
@@ -491,6 +501,7 @@ class SettingsStore(
         }
         var result = AddMacResult.ADDED
         var savedEntry: StoredMac? = null
+        var previousDeviceId: String? = null
         val written = edit { prefs ->
             when (val decoded = decodeMacs(prefs[Keys.macsJson])) {
                 is StoredMacsResult.Corrupt -> {
@@ -510,15 +521,24 @@ class SettingsStore(
                         return@edit
                     }
                     preserveRawIfRecovered(prefs, decoded)
+                    // Update com identidade nova: o deviceId anterior
+                    // vai no resultado para ser revogado no Mac (não
+                    // acumula até o limite de dispositivos).
+                    if (existingIndex >= 0) {
+                        val oldDeviceId = stored[existingIndex].deviceId
+                        if (oldDeviceId != null && mac.deviceId != null &&
+                            oldDeviceId != mac.deviceId
+                        ) {
+                            previousDeviceId = oldDeviceId
+                        }
+                    }
                     val entry = StoredMac(
                         id = if (existingIndex >= 0) {
                             stored[existingIndex].id
                         } else {
                             mac.id
                         },
-                        name = mac.name
-                            .filter { !it.isISOControl() }
-                            .trim().take(80).ifEmpty { mac.host },
+                        name = MacName.sanitize(mac.name, mac.host),
                         host = mac.host.trim(),
                         port = mac.port,
                         tokenEncrypted = encrypted,
@@ -581,11 +601,15 @@ class SettingsStore(
                 tls = confirmed.tls,
                 tlsFingerprint = confirmed.tlsFingerprint,
             ),
+            previousDeviceId = previousDeviceId,
         )
     }
 
     suspend fun renameMac(id: String, name: String): Boolean {
-        if (name.isBlank()) return false
+        // Corta em 80 e remove controle ANTES de gravar: nome longo
+        // gravado cru fazia a leitura descartar o Mac (ele sumia).
+        val cleanName = MacName.sanitize(name)
+        if (cleanName.isEmpty()) return false
         var changed = false
         val written = edit { prefs ->
             val decoded = decodeMacs(prefs[Keys.macsJson])
@@ -594,7 +618,9 @@ class SettingsStore(
             if (stored.none { it.id == id }) return@edit
             preserveRawIfRecovered(prefs, decoded)
             prefs[Keys.macsJson] = PainelJson.encodeToString(
-                stored.map { if (it.id == id) it.copy(name = name) else it },
+                stored.map {
+                    if (it.id == id) it.copy(name = cleanName) else it
+                },
             )
             changed = true
         }
@@ -844,7 +870,6 @@ class SettingsStore(
                 ?.trim()?.takeIf { it.isNotEmpty() }
             val valid = stored != null &&
                 SAFE_ID_PATTERN.matches(stored.id) &&
-                stored.name.length <= MAX_STORED_NAME_CHARS &&
                 PairingParser.isValidHost(stored.host) &&
                 stored.port in 1..65535 &&
                 stored.tokenEncrypted.isNotBlank() &&
@@ -866,9 +891,9 @@ class SettingsStore(
                 )
             if (valid && stored != null && macs.size < MAX_MACS) {
                 macs += stored.copy(
-                    name = stored.name
-                        .filter { !it.isISOControl() }
-                        .trim().take(80).ifEmpty { stored.host },
+                    // Nome longo (gravado por versão antiga) é truncado
+                    // aqui, nunca motivo para descartar o Mac inteiro.
+                    name = MacName.sanitize(stored.name, stored.host),
                     host = stored.host.trim(),
                     tlsFingerprint = fingerprint?.let {
                         TlsFingerprint.normalize(it)
@@ -895,7 +920,6 @@ class SettingsStore(
         private const val MAX_CACHE_ENTRIES = 32
         private const val MAX_MACS_JSON_CHARS = 128 * 1024
         private const val MAX_STORED_ITEMS_EXAMINED = 50
-        private const val MAX_STORED_NAME_CHARS = 200
         private const val MAX_TOKEN_CHARS = 4096
         /** ID seguro para rota/URL: sem "/", "?", espaço ou controle. */
         private val SAFE_ID_PATTERN = Regex("[A-Za-z0-9._~-]{1,128}")

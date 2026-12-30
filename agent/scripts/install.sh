@@ -125,7 +125,12 @@ if [ ! -x "$VENV/bin/python" ]; then
     "$PYTHON" -m venv "$VENV"
 fi
 echo "Instalando dependências (requirements.txt) ..."
-"$VENV/bin/python" -m pip install --upgrade pip
+# pip com versão fixa (N6): "--upgrade pip" sem versão instala o que
+# houver no dia. 26.3.1 é a estável de 2026-12-10 (Python 3.10-3.15,
+# cobre a faixa 3.11-3.13 daqui). Ao subir, confira a nova no PyPI e
+# atualize aqui e no macos-app/build-app.sh (PIP_VERSION).
+PIP_VERSION="26.3.1"
+"$VENV/bin/python" -m pip install --upgrade "pip==$PIP_VERSION"
 "$VENV/bin/python" -m pip install -r "$AGENT_DIR/requirements.txt"
 # Instala o próprio pacote para o comando 'painelmac' existir no venv.
 # Sem -e (editável) e com --no-deps: as dependências já vieram fixadas

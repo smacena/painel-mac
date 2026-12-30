@@ -26,14 +26,24 @@ def register_pairing_routes(app: FastAPI, state: AgentState, auth: DeviceAuth) -
         name = sanitize_device_name(payload.device_name)
         if not name:
             raise ApiError(422, "validation_error", "Nome do dispositivo inválido.")
+        # R7-11: Authorization opcional com o token atual do aparelho.
+        # Válido, o novo pareamento substitui o antigo sem contar no
+        # limite de 10; inválido/ausente, comportamento de sempre
+        # (o cabeçalho é ignorado). RateLimiter intacto, acima.
+        current_token = auth.bearer_token(request)
 
-        def pair_sync() -> tuple[Device, str]:
+        def pair_sync() -> tuple[Device, str, str | None]:
             # flock + leitura/escrita fora do event loop. Limite checado
             # ANTES de consumir o código (sob a mesma trava da adição):
             # código válido não se perde por casa cheia — mas a tentativa
             # conta no rate limit.
             with state.devices.mutation_lock():
-                if state.devices.is_full():
+                existing = (
+                    state.devices.find_by_token(current_token)
+                    if current_token
+                    else None
+                )
+                if existing is None and state.devices.is_full():
                     state.rate_limiter.record_failure(ip)
                     raise ApiError(
                         409, "device_limit",
@@ -47,17 +57,35 @@ def register_pairing_routes(app: FastAPI, state: AgentState, auth: DeviceAuth) -
                         "Código inválido, expirado ou já usado.",
                     )
                 try:
-                    return state.devices.add_device(name)
+                    device, token = state.devices.add_device(
+                        name,
+                        replace_device_id=(
+                            existing.device_id if existing else None
+                        ),
+                    )
                 except DeviceLimitError as exc:
                     raise ApiError(409, "device_limit", str(exc)) from exc
+                return device, token, existing.device_id if existing else None
 
         try:
-            device, token = await state._run_io(pair_sync)
+            device, token, replaced_id = await state._run_io(pair_sync)
         except (TimeoutError, OSError) as exc:
             raise ApiError(
                 503, "busy", "Agente ocupado; tente novamente em instantes."
             ) from exc
         state.rate_limiter.record_success(ip)
+        if replaced_id is not None:
+            # Token antigo morreu na substituição: fecha os WebSockets
+            # dele já, como na revogação (sem aguardar o close).
+            for client in list(state.ws_clients):
+                if client.device_id == replaced_id:
+                    state.ws_clients.discard(client)
+                    state._purge_queue(client)
+                    state._spawn(
+                        state._close_client(
+                            client, code=4401, reason="invalid_token"
+                        )
+                    )
         logger.info("Novo dispositivo pareado: %s.", device.name)
         return PairResponse(
             token=token,

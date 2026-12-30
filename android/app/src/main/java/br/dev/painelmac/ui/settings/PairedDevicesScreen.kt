@@ -23,7 +23,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,7 +55,6 @@ fun PairedDevicesScreen(
 ) {
     val container = rememberContainer()
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var selectedMacId by rememberSaveable {
         mutableStateOf(initialMacId ?: settings.defaultMac?.id)
     }

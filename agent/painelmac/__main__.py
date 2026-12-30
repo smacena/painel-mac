@@ -34,6 +34,8 @@ import urllib.request
 from pathlib import Path
 
 from . import __version__
+from .clipboard import read_ignored_secret_count
+from .collector import temperature_supported
 from .config import (
     Config,
     _as_bind,
@@ -44,7 +46,13 @@ from .config import (
     modify_config,
 )
 from .devices import DeviceStore, PairingManager
-from .pairing import local_ip, print_pairing
+from .log_rotation import (
+    ERR_LOG_MAX_BYTES,
+    LAUNCHD_LOG_NAMES,
+    rotate_launchd_logs,
+    rotate_oversized_log,
+)
+from .pairing import pairing_host, print_pairing
 from .server import CLEAR_REQUEST_FILE, create_app
 
 logger = logging.getLogger("painelmac")
@@ -149,6 +157,18 @@ def log_file_path() -> Path:
     return Path.home() / "Library" / "Logs" / "painel-mac" / "agent.log"
 
 
+# agent.err.log/agent.out.log (StandardErrorPath/StandardOutPath do
+# launchd) têm rotação própria em log_rotation.py (N6/R7-9: copiar
+# para .1 e truncar, nunca renomear). Reexportados aqui porque a CLI
+# e os testes já importavam esses nomes de __main__.
+__all__ = [
+    "ERR_LOG_MAX_BYTES",
+    "LAUNCHD_LOG_NAMES",
+    "rotate_launchd_logs",
+    "rotate_oversized_log",
+]
+
+
 def setup_logging() -> Path:
     """Log em arquivo com rotação (5 x 1 MB) e no terminal.
 
@@ -157,6 +177,7 @@ def setup_logging() -> Path:
     """
     path = log_file_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    rotate_launchd_logs()  # agent.err.log/agent.out.log, teto de 1 MB (N6)
     with contextlib.suppress(OSError):
         os.chmod(path.parent, 0o700)
     if not path.exists():
@@ -481,7 +502,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         demo=bool(args.demo),
     )
     scheme = "https" if config.tls.enabled else "http"
-    print(f"Painel Mac {__version__} em {scheme}://{local_ip()}:{config.port}/")
+    host, has_network = pairing_host()
+    print(f"Painel Mac {__version__} em {scheme}://{host}:{config.port}/")
+    if not has_network:
+        print("Aviso: Mac sem rede local — usando o nome .local até a rede voltar.")
     if args.demo:
         # A demo tem home temporário próprio: `painelmac pair` em outro
         # terminal gravaria no home REAL e o POST /pair daria 401. O
@@ -623,9 +647,49 @@ def cmd_clipboard(args: argparse.Namespace) -> int:
     print(f"Máximo de itens: {clip.max_items}; tamanho máximo: {clip.max_item_kb} KB;")
     print(f"expiração: {clip.expire_hours} h; consulta a cada {clip.poll_ms} ms;")
     print(f"ignorar o que parece segredo: {'sim' if clip.ignore_secret_like else 'não'}")
+    # Só o número acumulado persiste (sem conteúdo): o monitor roda no
+    # processo do agente e este status é outro processo.
+    print(
+        "Itens ignorados pelo filtro de segredos: "
+        f"{read_ignored_secret_count()} (contador acumulado, sem conteúdo)"
+    )
     health = _http_json(f"{_base_url(config.port, config.tls.enabled)}/api/v1/health")
     print(f"Agente em execução: {'sim' if health else 'não (ou inacessível)'}")
     return 0
+
+
+def _print_tls_expiry_warning() -> None:
+    """Aviso de expiração do certificado (N17), sem gerar nada."""
+    from . import tls
+
+    warning = tls.expiry_warning()
+    if warning:
+        print(f"Aviso: {warning}")
+
+
+def _temperature_diagnosis(
+    config: Config,
+    machine: str | None = None,
+    system: str | None = None,
+) -> str:
+    """Linha do diagnose sobre temperatura (N16)."""
+    arch = machine if machine is not None else platform.machine()
+    os_name = system if system is not None else platform.system()
+    requested = "ligado" if config.enable_temperature else "desligado"
+    if os_name.lower() == "darwin" and arch.lower() in ("arm64", "aarch64"):
+        return (
+            "Temperatura: indisponível no Apple Silicon (arm64) — a "
+            "leitura usa powermetrics --samplers smc, de Macs Intel; "
+            "features.temperature=false mesmo com enable_temperature "
+            f"ligado na configuração (atual: {requested})."
+        )
+    if not temperature_supported(machine=arch, system=os_name):
+        return (
+            "Temperatura: indisponível fora de Mac Intel "
+            f"(sistema {os_name}, arquitetura {arch})."
+        )
+    state = "ligada" if config.enable_temperature else "desligada"
+    return f"Temperatura: {state} (Mac Intel, via powermetrics --samplers smc)."
 
 
 def cmd_tls(args: argparse.Namespace) -> int:
@@ -657,6 +721,10 @@ def cmd_tls(args: argparse.Namespace) -> int:
     print(f"Certificado: {tls.cert_path()} ({'existe' if fingerprint else 'não gerado'})")
     if fingerprint:
         print(f"Fingerprint (SHA-256): {fingerprint}")
+    not_after = tls.certificate_not_after()
+    if not_after is not None:
+        print(f"Expira em: {not_after.date().isoformat()}")
+    _print_tls_expiry_warning()
     return 0
 
 
@@ -668,10 +736,15 @@ def cmd_status(_args: argparse.Namespace) -> int:
             f"Agente no ar: {health.get('name')} "
             f"(versão {health.get('version')}) na porta {config.port}."
         )
-        return 0
-    print(f"Agente não respondeu em {_base_url(config.port, config.tls.enabled)}.")
-    print("Ele pode estar parado ou o Mac em repouso. Para subir: painelmac run")
-    return 1
+        result = 0
+    else:
+        print(f"Agente não respondeu em {_base_url(config.port, config.tls.enabled)}.")
+        print("Ele pode estar parado ou o Mac em repouso. Para subir: painelmac run")
+        result = 1
+    if config.tls.enabled:
+        # N17: aviso 30 dias antes da expiração, mesmo com agente fora.
+        _print_tls_expiry_warning()
+    return result
 
 
 def cmd_diagnose(_args: argparse.Namespace) -> int:
@@ -712,7 +785,14 @@ def cmd_diagnose(_args: argparse.Namespace) -> int:
         f"{'ligada' if config.clipboard.enabled else 'desligada'}; "
         f"imagens {'ligadas' if config.clipboard.images.enabled else 'desligadas'}"
     )
+    print(_temperature_diagnosis(config))
     print(f"HTTPS: {'ligado' if config.tls.enabled else 'desligado'}")
+    from . import tls
+
+    not_after = tls.certificate_not_after()
+    if not_after is not None:
+        print(f"Certificado TLS expira em: {not_after.date().isoformat()}")
+    _print_tls_expiry_warning()
     print(f"Log: {log_file_path()}")
     return 0
 

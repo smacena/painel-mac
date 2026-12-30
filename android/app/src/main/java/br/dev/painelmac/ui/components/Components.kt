@@ -319,8 +319,15 @@ fun MetricCard(
 }
 
 @Composable
-fun ConnectionChip(state: ConnectionState, modifier: Modifier = Modifier) {
-    val (labelRes, color) = when (state) {
+fun ConnectionChip(
+    state: ConnectionState,
+    modifier: Modifier = Modifier,
+    certificateChanged: Boolean = false,
+) {
+    // Certificado mudado não é "Sem conexão": a saída é parear de novo.
+    val (labelRes, color) = if (certificateChanged) {
+        R.string.conn_certificate_changed to GaugeRed
+    } else when (state) {
         ConnectionState.CONNECTED -> R.string.conn_connected to GaugeGreen
         ConnectionState.CONNECTING -> R.string.conn_connecting to GaugeYellow
         ConnectionState.STALE -> R.string.conn_stale to GaugeYellow

@@ -10,6 +10,7 @@ import time
 from fastapi import FastAPI, Query, Request
 
 from .. import API_VERSION, __version__
+from ..collector import temperature_supported
 from ..history import compute_aggregate
 from ..models import (
     Features,
@@ -50,7 +51,11 @@ def register_metrics_routes(app: FastAPI, state: AgentState, auth: DeviceAuth) -
             api_version=API_VERSION,
             interval_seconds=float(state.config.interval_seconds),
             features=Features(
-                temperature=bool(state.config.enable_temperature),
+                # N16: em arm64 (Apple Silicon) é sempre false, mesmo
+                # com enable_temperature ligado na configuração.
+                temperature=bool(
+                    state.config.enable_temperature and temperature_supported()
+                ),
                 battery=bool(static.get("battery", False)),
                 clipboard=state.clipboard_feature(),
                 clipboard_images=state.clipboard_images_feature(),

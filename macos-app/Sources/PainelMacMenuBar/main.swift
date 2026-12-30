@@ -11,7 +11,9 @@
 // com o agente embutido em vez de ficar mostrando "parado" para sempre.
 
 import AppKit
+import CoreImage
 import Foundation
+import Security
 import ServiceManagement
 
 private let agentPortDefault = 8765
@@ -43,6 +45,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Geração da sondagem de health: resposta de sondagem antiga
     /// (timer e probe se sobrepondo) não sobrescreve estado mais novo.
     private var healthGeneration = 0
+    /// Aviso de certificado TLS perto de expirar (N17): já mostrado
+    /// nesta execução do app; o item no menu fica enquanto valer.
+    private var certificateWarningShown = false
 
     /// Uma única sessão reutilizável para o health (criar URLSession a
     /// cada 5 s vazava sessões). Invalidada ao sair.
@@ -410,9 +415,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.lastHealthOK = ok
                     self.rebuildMenu()
                 }
+                if ok {
+                    self.warnCertificateExpiringIfNeeded()
+                }
                 completion?(ok)
             }
         }.resume()
+    }
+
+    // MARK: - Certificado TLS (N17)
+
+    /// Dias até o certificado HTTPS expirar, lidos do próprio
+    /// arquivo que o agente gera (~/.painel-mac/tls/cert.pem, mesmo
+    /// caminho de tls.cert_path) — sem depender de campo novo na
+    /// API. nil = HTTPS desligado, arquivo ausente ou ilegível:
+    /// nesses casos não há o que avisar (e nada quebra).
+    private func certificateDaysLeft() -> Int? {
+        guard agentSettings().tls else { return nil }
+        let certURL = configHomeURL.appendingPathComponent("tls/cert.pem")
+        guard let pem = try? String(contentsOf: certURL, encoding: .utf8),
+              let der = Self.derData(fromPEM: pem),
+              let certificate = SecCertificateCreateWithData(nil, der as CFData),
+              let values = SecCertificateCopyValues(
+                certificate,
+                [kSecOIDX509V1ValidityNotAfter] as CFArray, nil) as? [String: Any],
+              let entry = values[kSecOIDX509V1ValidityNotAfter as String]
+                as? [String: Any]
+        else { return nil }
+        // O valor vem como Date; aceita também CFAbsoluteTime
+        // (NSNumber) por defesa entre versões do macOS.
+        let rawValue = entry[kSecPropertyKeyValue as String]
+        let notAfter: Date?
+        if let date = rawValue as? Date {
+            notAfter = date
+        } else if let absolute = rawValue as? NSNumber {
+            notAfter = Date(timeIntervalSinceReferenceDate: absolute.doubleValue)
+        } else {
+            notAfter = nil
+        }
+        guard let notAfter else { return nil }
+        return Int(notAfter.timeIntervalSinceNow / 86_400)
+    }
+
+    private static func derData(fromPEM pem: String) -> Data? {
+        let base64 = pem
+            .split(separator: "\n")
+            .filter { !$0.hasPrefix("-----") }
+            .joined()
+        return Data(base64Encoded: base64)
+    }
+
+    /// Um alerta por execução do app quando faltam ≤ 30 dias: ao
+    /// expirar, o agente gera outro certificado, o fingerprint muda
+    /// e os aparelhos param de conectar até parear de novo. Se já
+    /// houver janela modal aberta, espera a próxima sondagem.
+    private func warnCertificateExpiringIfNeeded() {
+        guard !certificateWarningShown, NSApp.modalWindow == nil,
+              let days = certificateDaysLeft(), days <= 30
+        else { return }
+        certificateWarningShown = true
+        showAlert(
+            title: "Certificado HTTPS perto de expirar",
+            message: (days < 0
+                ? "O certificado HTTPS do agente já expirou."
+                : "O certificado HTTPS do agente expira em \(days) dia(s).")
+                + " Quando ele for regerado, o fingerprint muda e os "
+                + "aparelhos pareados param de conectar: será preciso "
+                + "parear de novo pelo código/QR do menu.")
+        rebuildMenu()
     }
 
     // MARK: - Menu
@@ -447,6 +517,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let stateItem = NSMenuItem(title: state, action: nil, keyEquivalent: "")
         stateItem.isEnabled = false
         menu.addItem(stateItem)
+        if let days = certificateDaysLeft(), days <= 30 {
+            let warning = NSMenuItem(
+                title: days < 0
+                    ? "⚠ Certificado HTTPS expirado: pareie de novo"
+                    : "⚠ Certificado HTTPS expira em \(days) dia(s)",
+                action: nil, keyEquivalent: "")
+            warning.isEnabled = false
+            menu.addItem(warning)
+        }
         menu.addItem(.separator())
 
         // Com o agente parado, parear/abrir painel/clipboard não levam
@@ -582,14 +661,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Ações
 
     @objc private func showPairingCode() {
-        presentPairingCode(regenerated: false)
+        presentPairingCode()
     }
 
-    /// O alerta é modal e o código vale 5 minutos: se a janela ficar
-    /// aberta até o código quase expirar, ao fechar gera um novo em
-    /// vez de deixar o usuário digitando código morto no tablet.
-    private func presentPairingCode(regenerated: Bool) {
-        let generatedAt = Date()
+    /// Mostra código + QR na própria janela (N18). Fechar a janela
+    /// encerra o assunto: nada reabre com código novo — se o código
+    /// expirar (5 min), o usuário pede outro pelo menu. O QR codifica
+    /// a linha "URL do QR:" que a CLI embutida imprime
+    /// (painelmac://pair?host=…&port=…&code=…&name=…[&tls=1&fp=…]),
+    /// o mesmo formato de sempre, sem remontar a URL aqui.
+    private func presentPairingCode() {
         runAgentCLI(["pair"]) { [weak self] output, status in
             guard let self else { return }
             guard status == 0 else {
@@ -605,6 +686,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // XXXX-XXXX qualquer que apareça no meio da saída (QR etc.).
             var code: String?
             var addressLine = ""
+            var pairURL: String?
             for line in output.split(separator: "\n") {
                 if line.hasPrefix("Código de pareamento:") {
                     let rest = String(line.dropFirst("Código de pareamento:".count))
@@ -613,6 +695,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         .map { String(rest[$0]) }
                 } else if line.hasPrefix("Endereço:") {
                     addressLine = String(line)
+                } else if line.hasPrefix("URL do QR:") {
+                    let url = String(line.dropFirst("URL do QR:".count))
+                        .trimmingCharacters(in: .whitespaces)
+                    if url.hasPrefix("painelmac://pair?") {
+                        pairURL = url
+                    }
                 }
             }
             guard let code else {
@@ -620,30 +708,99 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                message: "Saída inesperada do agente:\n\n\(output)")
                 return
             }
+            let offlineWarning = Self.offlinePairingWarning(for: pairURL)
             let alert = NSAlert()
             alert.messageText = "Código de pareamento"
             alert.informativeText = """
-                \(code)
-                \(regenerated ? "\n(O código anterior expirou com a janela aberta; este é novo.)\n" : "")
-                Digite este código no app do tablet (Adicionar Mac → Manual) \
-                ou escaneie o QR com "painelmac pair" no terminal.
-                Vale por 5 minutos e uma única vez.
+                \(code)\(offlineWarning)
+
+                Escaneie o QR com o app do tablet (Adicionar Mac) ou
+                digite este código nele (Adicionar Mac → Manual).
+                Vale por 5 minutos e uma única vez; se expirar, peça
+                outro pelo menu.
                 \(addressLine)\(self.externalWarning)
                 """
+            if let pairURL, let qrImage = Self.qrImage(for: pairURL) {
+                alert.accessoryView = Self.qrAccessoryView(image: qrImage)
+            }
             alert.addButton(withTitle: "Copiar código")
             alert.addButton(withTitle: "Fechar")
             activateApp()
             if alert.runModal() == .alertFirstButtonReturn {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(code, forType: .string)
-            }
-            // Janela aberta por 4+ minutos: o código copiado/mostrado
-            // está expirando. Gera outro na hora (fechar rápido o novo
-            // alerta encerra o ciclo).
-            if Date().timeIntervalSince(generatedAt) >= 240 {
-                self.presentPairingCode(regenerated: true)
+                // ConcealedType: o agente ignora tipos confidenciais
+                // (clipboard.py, PRIVACY_TYPES), então o código não
+                // entra no histórico nem chega aos aparelhos pareados.
+                // A string normal fica: colar em outro app funciona.
+                let pasteboard = NSPasteboard.general
+                let concealed = NSPasteboard.PasteboardType(
+                    "org.nspasteboard.ConcealedType")
+                pasteboard.clearContents()
+                _ = pasteboard.declareTypes([.string, concealed], owner: nil)
+                pasteboard.setString(code, forType: .string)
+                _ = pasteboard.setData(Data(), forType: concealed)
             }
         }
+    }
+
+    /// Aviso de Mac sem rede local (R7-6). A CLI embutida não expõe
+    /// um campo "sem rede" na saída que esta janela lê, então a
+    /// detecção é pelo host da URL do QR: com rede, o agente põe o
+    /// IP local anunciável; sem rede, põe o nome .local (antes era
+    /// 127.0.0.1, sem aviso nenhum). Loopback, 0.0.0.0 e link-local
+    /// (169.254.x.x, DHCP ainda sem resposta) também não são
+    /// alcançáveis pelo tablet — mesmo critério de
+    /// is_announceable_ip no agente. Se um dia o agente passar a
+    /// usar .local também com rede, este aviso precisa mudar junto.
+    /// Sem pairURL (QR ausente) não há host para julgar: sem aviso,
+    /// e a linha "Endereço:" continua visível na janela.
+    private static func offlinePairingWarning(for pairURL: String?) -> String {
+        guard let pairURL,
+              let rawHost = URLComponents(string: pairURL)?
+                  .queryItems?.first(where: { $0.name == "host" })?
+                  .value?.lowercased()
+        else { return "" }
+        let host = rawHost.hasSuffix(".")
+            ? String(rawHost.dropLast()) : rawHost
+        let offline = host == "localhost" || host == "0.0.0.0"
+            || host.hasPrefix("127.") || host.hasPrefix("169.254.")
+            || host.hasSuffix(".local")
+        guard offline else { return "" }
+        return "\n\n⚠ Mac sem rede local — conecte ao Wi-Fi e gere "
+            + "um novo código pelo menu. Sem rede, o tablet não "
+            + "alcança este Mac, então este QR/código não vai "
+            + "funcionar agora."
+    }
+
+    /// QR desenhado com CoreImage (CIQRCodeGenerator), ampliado sem
+    /// interpolação para os módulos ficarem nítidos na tela e na
+    /// câmera do tablet.
+    private static func qrImage(for payload: String) -> NSImage? {
+        guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+        filter.setValue(Data(payload.utf8), forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let output = filter.outputImage else { return nil }
+        let scale = 220 / max(output.extent.width, 1)
+        let scaled = output.transformed(
+            by: CGAffineTransform(scaleX: scale, y: scale))
+        let context = CIContext()
+        guard let cgImage = context.createCGImage(scaled, from: scaled.extent)
+        else { return nil }
+        return NSImage(cgImage: cgImage,
+                       size: NSSize(width: 220, height: 220))
+    }
+
+    /// QR sobre fundo branco com margem (zona silenciosa), para a
+    /// leitura funcionar também no modo escuro.
+    private static func qrAccessoryView(image: NSImage) -> NSView {
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 244, height: 244))
+        container.wantsLayer = true
+        container.layer?.backgroundColor = NSColor.white.cgColor
+        let imageView = NSImageView(
+            frame: NSRect(x: 12, y: 12, width: 220, height: 220))
+        imageView.image = image
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        container.addSubview(imageView)
+        return container
     }
 
     @objc private func openWebPanel() {

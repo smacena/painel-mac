@@ -1,5 +1,7 @@
 """Testes de segurança (seção 13.1): hash, tempo constante, rate limit."""
 
+from pathlib import Path
+
 from painelmac.security import RateLimiter, hash_token, token_matches
 
 
@@ -73,3 +75,16 @@ def test_rate_limiter_amortized_prune_and_cap():
     for index in range(50):
         capped.record_failure(f"192.168.0.{index}", now=2000.0 + index * 0.01)
     assert len(capped._failures) <= 10
+
+
+def test_no_imagemath_usage() -> None:
+    """CVE-2026-137940 é do ImageMath do Pillow; o projeto não pode usá-lo
+    enquanto o pip-audit ignora esse CVE sem correção publicada."""
+    root = Path(__file__).resolve().parents[2]
+    offenders = [
+        str(path.relative_to(root))
+        for base in (root / "agent" / "painelmac", root / "macos-app")
+        for path in base.rglob("*.py")
+        if "ImageMath" in path.read_text(encoding="utf-8")
+    ]
+    assert offenders == []

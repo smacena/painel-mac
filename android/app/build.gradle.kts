@@ -33,11 +33,11 @@ android {
         // comportamento em aparelho real (só o CI/device prova).
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 4
+        versionName = "1.3.0"
         // Fire HD pode ser 32 bits; sem x86.
         ndk {
-            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
         }
         vectorDrawables {
             useSupportLibrary = true
@@ -106,7 +106,13 @@ android {
         // comprovadamente ruidosos para este projeto:
         // - GradleDependency/NewerVersionAvailable: quem propõe versão
         //   nova é o Dependabot (agrupado), não o lint de cada build.
-        disable += listOf("GradleDependency", "NewerVersionAvailable")
+        disable += listOf(
+            "GradleDependency", "NewerVersionAvailable",
+            // getString via LocalContext em callbacks/remember (não é
+            // leitura durante a composição): a regra marca os 20 usos
+            // legítimos; stringResource não serve fora de @Composable.
+            "LocalContextGetResourceValueCall",
+        )
     }
 }
 
@@ -156,4 +162,15 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.kotlinx.serialization.json)
+}
+
+// R7-2: casos compartilhados do filtro de segredos
+// (contracts/secret_cases.json na raiz do repo, fora de android/).
+// O teste unitário lê o arquivo direto deste caminho; sem ele, o
+// teste falha (não pula).
+tasks.withType<Test>().configureEach {
+    systemProperty(
+        "painelmac.contractsDir",
+        rootProject.file("../contracts").absolutePath,
+    )
 }

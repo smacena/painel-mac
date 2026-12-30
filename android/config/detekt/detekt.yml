@@ -47,6 +47,12 @@ exceptions:
     active: false
   TooGenericExceptionCaught:
     active: false
+  # CancellationException precisa propagar: catch + rethrow é o
+  # padrão correto de corrotinas, não bug.
+  RethrowCaughtException:
+    active: false
+  InstanceOfCheckForException:
+    active: false
 
 potential-bugs:
   # Casts intencionais e revisados: `application as PainelMacApp`,
@@ -67,8 +73,6 @@ style:
   LoopWithTooManyJumpStatements:
     active: false
   # Strings de protocolo/chave repetidas entre camadas de propósito.
-  StringLiteralDuplication:
-    active: false
   DestructuringDeclarationWithTooManyEntries:
     active: false
   CollapsibleIfStatements:
@@ -82,5 +86,13 @@ style:
     active: false
   UnnecessaryFilter:
     active: false
-  UseAnyOrNone:
+
+naming:
+  # Arquivos de tela contêm a Activity/data class homônima da tela;
+  # renomear só para casar com a declaração única piora a navegação.
+  MatchingDeclarationName:
     active: false
+  # Composables são PascalCase por convenção do Compose.
+  FunctionNaming:
+    ignoreAnnotated:
+      - 'Composable'

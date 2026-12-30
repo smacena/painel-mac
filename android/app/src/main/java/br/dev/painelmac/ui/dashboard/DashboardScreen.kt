@@ -141,7 +141,10 @@ fun DashboardScreen(
                     }
                 },
                 actions = {
-                    ConnectionChip(state.connection)
+                    ConnectionChip(
+                        state.connection,
+                        certificateChanged = state.certificateChanged,
+                    )
                     TextButton(onClick = { container.repository.refreshNow(StreamConsumer.DASHBOARD) }) {
                         Text(stringResource(R.string.refresh))
                     }
@@ -189,7 +192,9 @@ internal fun DashboardContent(
         if (stats == null) {
             EmptyState(
                 title = stringResource(R.string.dashboard_no_data),
-                message = if (state.connection == ConnectionState.DISCONNECTED) {
+                message = if (state.certificateChanged) {
+                    stringResource(R.string.ime_mac_certificate_changed)
+                } else if (state.connection == ConnectionState.DISCONNECTED) {
                     stringResource(R.string.dashboard_offline_hint) + " " +
                         stringResource(R.string.same_network_hint)
                 } else {

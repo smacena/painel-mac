@@ -9,9 +9,11 @@ serviço sem app.
 
 ## Instalar (usuário)
 
-1. Baixe o `PainelMac.dmg` da release `latest` do repositório (build
-   mais novo da `main`; para versão fixa, uma release `vX.Y.Z`). A
-   `v1.0.0` antiga é histórica e não recebe mais arquivos.
+1. Baixe o `PainelMac.dmg` da release estável
+   [`v1.2.0`](https://github.com/smacena/painel-mac/releases/tag/v1.2.0)
+   (o canal `latest` é a pré-release móvel da `main`, com o build
+   mais novo ainda sem versão estável). A `v1.0.0` antiga é
+   histórica/obsoleta e não recebe mais arquivos — não baixe dela.
 2. Abra o DMG e **arraste o PainelMac para a pasta Aplicativos**.
    Não rode o app de dentro do DMG nem da pasta Downloads: o macOS
    executa apps baixados de um caminho temporário aleatório
@@ -22,7 +24,8 @@ serviço sem app.
    ver abaixo): **Ajustes do Sistema → Privacidade e Segurança →
    Abrir Mesmo Assim**. Depois disso abre normal.
 4. O ícone aparece na barra de menus. Em **Mostrar código de
-   pareamento…** pegue o código e digite no tablet/celular.
+   pareamento…** a janela mostra o código e o QR: escaneie com o app
+   do tablet/celular ou digite o código nele.
 5. Opcional: **Iniciar no login** no menu. Se o macOS pedir aprovação,
    o próprio menu leva a **Ajustes → Geral → Itens de Início de
    Sessão** — aprove lá. (Isso só funciona com o app em Aplicativos,
@@ -48,8 +51,11 @@ entrada, clique em **Permitir** — é assim que o tablet fala com ele.
   voltar (~15 s), o app **assume** com o agente embutido — a
   configuração e os dispositivos pareados são os mesmos
   (`~/.painel-mac/`, ou `$PAINELMAC_HOME`).
-- Menu (atualizado a cada abertura): estado e porta, **Mostrar código
-  de pareamento** (com botão de copiar), **Abrir painel web**,
+- Menu (atualizado a cada abertura): estado e porta, aviso quando o
+  certificado HTTPS está a ≤ 30 dias de expirar (lido de
+  `~/.painel-mac/tls/cert.pem`; ao regerar, os aparelhos precisam
+  parear de novo), **Mostrar código de pareamento** (QR desenhado na
+  própria janela, com botão de copiar; fechar não reabre), **Abrir painel web**,
   **Histórico da área de transferência** (liga/desliga com confirmação
   de privacidade), **Iniciar no login** (`SMAppService`, macOS 13+),
   **Reiniciar agente** (ou **Iniciar agente**, se ele estiver parado;

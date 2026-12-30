@@ -20,6 +20,7 @@ from painelmac.clipboard import (
     ClipboardStore,
     clean_png,
     looks_like_secret,
+    make_preview,
     make_thumbnail,
     process_image,
 )
@@ -274,6 +275,30 @@ def test_preview_and_truncated():
     assert short.truncated is False and short.preview == "curto"
 
 
+# --------------------------------------------------------------- N8
+def test_preview_truncated_whenever_preview_differs_from_text():
+    # Texto curto com quebras: a prévia achata, então truncated=True —
+    # app antigo que cola a prévia só com truncated=False não perde
+    # as quebras de linha (endereço, código, comando de terminal).
+    assert make_preview("linha 1\nlinha 2") == ("linha 1 linha 2", True)
+    assert make_preview("a\r\nb\rc") == ("a b c", True)
+    assert make_preview("termina\n") == ("termina ", True)
+    # Sem quebra e dentro do limite: prévia É o texto (tabulação fica).
+    assert make_preview("coluna1\tcoluna2") == ("coluna1\tcoluna2", False)
+    assert make_preview("x" * 200) == ("x" * 200, False)
+    preview, truncated = make_preview("x" * 201)
+    assert preview == "x" * 200 and truncated is True
+
+    reader, store, monitor = make_monitor()
+    reader.copy_text("linha 1\nlinha 2\nlinha 3\tcom tab")
+    monitor.poll_once(now=1000.0)
+    item = store.list_items()[0]
+    assert item.truncated is True
+    assert "\n" not in item.preview
+    # O texto completo continua byte a byte igual ao original.
+    assert store.get(item.id).text == "linha 1\nlinha 2\nlinha 3\tcom tab"
+
+
 def test_content_never_logged(caplog):
     reader, _store, monitor = make_monitor()
     secret_text = "texto bem particular que nao pode ir para o log"
@@ -357,6 +382,56 @@ def test_images_ignored_when_subresource_off():
     reader.copy_image(png_bytes(64, 64), "png")
     assert monitor.poll_once(now=1000.0) is None
     assert store.count() == 0
+
+
+# --------------------------------------------------------------- N10
+def test_image_and_text_together_record_both_text_on_top():
+    # Planilha copia imagem + texto das células: os dois entram, o
+    # texto por último (topo da lista, id maior).
+    reader, store, monitor = make_monitor(images_config())
+    reader.copy_image_and_text(png_bytes(120, 80), "nome\tvalor\nproduto\t42")
+    item = monitor.poll_once(now=1000.0)
+    assert store.count() == 2
+    listed = store.list_items()
+    assert [entry.kind for entry in listed] == ["text", "image"]
+    assert item is not None and item.kind == "text"
+    assert item.id == listed[0].id > listed[1].id
+    assert store.get(listed[0].id).text == "nome\tvalor\nproduto\t42"
+
+
+def test_image_and_secret_text_discard_both():
+    # Texto-segredo descarta também a imagem (pode mostrar o segredo)
+    # e conta uma vez só no contador de ignorados.
+    reader, store, monitor = make_monitor(images_config())
+    fake_secret = "ghp_" + "1234567890" + "abcdefghij"
+    reader.copy_image_and_text(png_bytes(120, 80), fake_secret)
+    assert monitor.poll_once(now=1000.0) is None
+    assert store.count() == 0
+    assert monitor.ignored_secret_count == 1
+
+
+def test_image_with_empty_or_oversize_text_records_image_only():
+    cfg = images_config()
+    cfg.max_item_kb = 1
+    reader, store, monitor = make_monitor(cfg)
+    reader.copy_image_and_text(png_bytes(60, 40), "   \n  ")
+    item = monitor.poll_once(now=1000.0)
+    assert item is not None and item.kind == "image"
+    assert store.count() == 1
+    # Texto acima do limite cai sozinho; a imagem continua entrando.
+    reader.copy_image_and_text(png_bytes(61, 40), "texto comum " * 200)
+    item = monitor.poll_once(now=1001.0)
+    assert item is not None and item.kind == "image"
+    assert store.count() == 2
+    assert all(entry.kind == "image" for entry in store.list_items())
+
+
+def test_text_with_invalid_image_records_text_only():
+    reader, store, monitor = make_monitor(images_config())
+    reader.copy_image_and_text(b"isto nao e um png", "texto da planilha")
+    item = monitor.poll_once(now=1000.0)
+    assert item is not None and item.kind == "text"
+    assert store.count() == 1
 
 
 # ------------------------------------------------------------------- rotas
