@@ -188,9 +188,26 @@ private fun findNodeByText(text: String): AccessibilityNodeInfo? {
     val roots = uiAutomation().windows.mapNotNull { it.root }
         .ifEmpty { listOfNotNull(uiAutomation().rootInActiveWindow) }
     for (root in roots) {
-        root.findAccessibilityNodeInfosByText(text).firstOrNull()
-            ?.let { return it }
-        findByDescription(root, text)?.let { return it }
+        findByTextWalk(root, text)?.let { return it }
+    }
+    return null
+}
+
+private fun findByTextWalk(
+    node: AccessibilityNodeInfo,
+    text: String,
+): AccessibilityNodeInfo? {
+    val nodeText = node.text?.toString().orEmpty()
+    val description = node.contentDescription?.toString().orEmpty()
+    if (nodeText.contains(text, ignoreCase = true) ||
+        description.contains(text, ignoreCase = true)
+    ) {
+        return node
+    }
+    for (i in 0 until node.childCount) {
+        node.getChild(i)?.let { child ->
+            findByTextWalk(child, text)?.let { return it }
+        }
     }
     return null
 }
