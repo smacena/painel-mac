@@ -233,7 +233,7 @@ jobs:
       # Provenance (SLSA/Sigstore): só em push.
       - name: Attest build provenance do APK
         if: github.event_name == 'push'
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: android/${{ steps.signing.outputs.apk-path }}
       - name: Publicar APK como artifact
@@ -331,7 +331,7 @@ jobs:
       # Provenance (SLSA/Sigstore): só em push.
       - name: Attest build provenance do DMG
         if: github.event_name == 'push'
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: macos-app/dist/PainelMac.dmg
       - name: Apagar keychain temporário
