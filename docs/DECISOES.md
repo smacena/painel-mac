@@ -390,3 +390,12 @@ Registradas durante a geração (20/12/2026), conforme a seção 17 da spec.
   `api_version` 1, RateLimiter intacto (429 prévio continua valendo
   mesmo com token válido). R7-7 (assets da v1.0.0) e R7-10
   (Dependabot) fora desta rodada.
+
+- **Dependabot Rodada 7 (2026-12-30).** Incorporados um a um com CI
+  verde: Actions #20–#25, FastAPI #26, ZXing #27. Não incorporados,
+  por incompatibilidade comprovada em CI: Kotlin 2.5.0 (#17, exige
+  Gradle ≥ 8.14), Gradle 9.9.4 (#22, exige AGP novo), serialização
+  1.13.0 (#19, metadata Kotlin 2.4) e AndroidX novo (#16, exige
+  compileSdk 37 e AGP ≥ 9.1). A cadeia atual (Gradle 8.13 + AGP
+  8.13.2 + compileSdk 36) fica até um incremento próprio de
+  AGP/Gradle/compileSdk; o Dependabot ignora esses quatro até lá.
