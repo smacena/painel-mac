@@ -168,8 +168,19 @@ private fun requireOrAssume(message: String, condition: Boolean) {
     }
 }
 
-private fun uiAutomation(): UiAutomation =
-    InstrumentationRegistry.getInstrumentation().uiAutomation
+private fun uiAutomation(): UiAutomation {
+    val automation =
+        InstrumentationRegistry.getInstrumentation().uiAutomation
+    // Sem a flag, getWindows() volta vazio e a árvore some.
+    runCatching {
+        val info = automation.serviceInfo
+        info.flags = info.flags or
+            android.accessibilityservice.AccessibilityServiceInfo
+                .FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        automation.serviceInfo = info
+    }
+    return automation
+}
 
 private fun findNodeByText(text: String): AccessibilityNodeInfo? {
     // Todas as janelas (diálogo pode ser a ativa e esconder a tela
@@ -242,7 +253,9 @@ private fun visibleTexts(): String {
             node.getChild(i)?.let { walk(it) }
         }
     }
-    uiAutomation().windows.mapNotNull { it.root }.forEach { walk(it) }
+    val roots = uiAutomation().windows.mapNotNull { it.root }
+        .ifEmpty { listOfNotNull(uiAutomation().rootInActiveWindow) }
+    roots.forEach { walk(it) }
     return texts.distinct().take(40).joinToString(" | ")
 }
 
