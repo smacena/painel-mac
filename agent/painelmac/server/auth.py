@@ -28,12 +28,17 @@ class DeviceAuth:
     def client_ip(self, request: Request) -> str:
         return request.client.host if request.client else "desconhecido"
 
+    @staticmethod
+    def bearer_token(request: Request) -> str:
+        """Token do ``Authorization: Bearer ...``; ``""`` se ausente/outro esquema."""
+        header = request.headers.get("authorization", "")
+        return header[7:].strip() if header.lower().startswith("bearer ") else ""
+
     async def require_device(self, request: Request) -> Device:
         """Autentica fora do event loop: authenticate pode esperar flock
         de outro processo (last_seen) e isso não pode travar o health."""
         ip = self.client_ip(request)
-        header = request.headers.get("authorization", "")
-        token = header[7:].strip() if header.lower().startswith("bearer ") else ""
+        token = self.bearer_token(request)
         device = await self.state._run_io(self.state.devices.authenticate, token) if token else None
         if device is not None:
             # Token válido nunca recebe 429 (A2): o bloqueio por IP pune

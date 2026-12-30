@@ -53,9 +53,13 @@ def load(name: str) -> Any:
 
 def test_todo_contrato_tem_modelo_e_vice_versa() -> None:
     on_disk = {path.name for path in CONTRACTS_DIR.glob("*.json")}
-    # devices.json é uma lista (validada à parte) e ws_stats_message.json é
-    # o envelope do WebSocket; todos os demais precisam estar em MODELS.
-    assert on_disk == set(MODELS) | {"devices.json", "ws_stats_message.json"}
+    # devices.json é uma lista (validada à parte), ws_stats_message.json é
+    # o envelope do WebSocket e secret_cases.json são os casos do filtro
+    # de segredos (validados em test_clipboard_filter.py, R7-2); todos os
+    # demais precisam estar em MODELS.
+    assert on_disk == set(MODELS) | {
+        "devices.json", "ws_stats_message.json", "secret_cases.json",
+    }
 
 
 @pytest.mark.parametrize("name,model", sorted(MODELS.items()))

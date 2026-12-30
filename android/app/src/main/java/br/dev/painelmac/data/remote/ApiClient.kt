@@ -70,7 +70,33 @@ sealed interface ApiResult<out T> {
         val message: String,
         /** Host/TLS inválido: tentar de novo não resolve (terminal). */
         val configError: Boolean = false,
+        /**
+         * Fingerprint do certificado não confere com o fixado no
+         * pareamento: o certificado do Mac mudou (regerado) e a saída é
+         * parear de novo — não é "sem conexão".
+         */
+        val certificateChanged: Boolean = false,
     ) : ApiResult<Nothing>
+}
+
+/**
+ * Certificado apresentado difere do fingerprint fixado. Tipo próprio
+ * para a UI distinguir "certificado mudou, pareie de novo" de falha de
+ * rede genérica, sem depender do texto da mensagem.
+ */
+class CertificateChangedException :
+    java.security.cert.CertificateException(
+        "Fingerprint do certificado não confere",
+    )
+
+/** true se a cadeia de causas contém o mismatch de fingerprint. */
+internal fun isCertificateChangedFailure(error: Throwable): Boolean {
+    var cause: Throwable? = error
+    while (cause != null) {
+        if (cause is CertificateChangedException) return true
+        cause = cause.cause
+    }
+    return false
 }
 
 fun <T> ApiResult<T>.dataOrNull(): T? = (this as? ApiResult.Success)?.data
@@ -458,6 +484,7 @@ class ApiClient {
             ApiResult.NetworkError(
                 error.message ?: "Falha de rede",
                 configError = isTlsConfigFailure(error),
+                certificateChanged = isCertificateChangedFailure(error),
             )
         } catch (error: IllegalArgumentException) {
             ApiResult.NetworkError(
@@ -523,6 +550,7 @@ class ApiClient {
             ApiResult.NetworkError(
                 error.message ?: "Falha de rede",
                 configError = isTlsConfigFailure(error),
+                certificateChanged = isCertificateChangedFailure(error),
             )
         } catch (error: IllegalArgumentException) {
             ApiResult.NetworkError(
@@ -674,9 +702,7 @@ class FingerprintTrustManager(
                 expectedFingerprint.toByteArray(Charsets.UTF_8),
             )
         ) {
-            throw java.security.cert.CertificateException(
-                "Fingerprint do certificado não confere",
-            )
+            throw CertificateChangedException()
         }
     }
 

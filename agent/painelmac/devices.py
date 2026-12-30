@@ -212,12 +212,46 @@ class DeviceStore:
         with self._lock:
             return any(d.device_id == device_id for d in self._load_locked())
 
-    def add_device(self, name: str, now: float | None = None) -> tuple[Device, str]:
-        """Cria o dispositivo e devolve ``(device, token em claro)`` uma única vez."""
+    def find_by_token(self, token: str) -> Device | None:
+        """Dispositivo do token, sem tocar ``last_seen`` (R7-11).
+
+        Leitura forçada do disco: quem chama sob ``mutation_lock``
+        decide limite/substituição sobre o estado atual, inclusive
+        revogação feita por outro processo. Token vazio/inválido: None.
+        """
+        if not token:
+            return None
+        with self._lock:
+            return next(
+                (
+                    d
+                    for d in self._load_locked(force=True)
+                    if token_matches(token, d.token_hash)
+                ),
+                None,
+            )
+
+    def add_device(
+        self,
+        name: str,
+        now: float | None = None,
+        replace_device_id: str | None = None,
+    ) -> tuple[Device, str]:
+        """Cria o dispositivo e devolve ``(device, token em claro)`` uma única vez.
+
+        Com ``replace_device_id`` (R7-11), o dispositivo antigo sai na
+        mesma gravação em que o novo entra: parear de novo o mesmo
+        aparelho não conta no limite de 10, e o token antigo deixa de
+        valer no mesmo instante. Id inexistente não substitui nada e
+        o limite vale como sempre.
+        """
         moment = time.time() if now is None else now
         with self.mutation_lock():
             devices = list(self._load_locked(force=True))
-            if len(devices) >= MAX_DEVICES:
+            remaining = [
+                d for d in devices if d.device_id != replace_device_id
+            ]
+            if len(remaining) >= MAX_DEVICES:
                 raise DeviceLimitError(
                     "Limite de 10 dispositivos pareados. Revogue algum com "
                     "'painelmac devices revoke <id>' e tente de novo."
@@ -234,7 +268,7 @@ class DeviceStore:
                 created_at=moment,
                 last_seen=moment,
             )
-            self._save_locked([*devices, device])
+            self._save_locked([*remaining, device])
             return device, token
 
     def authenticate(self, token: str, now: float | None = None) -> Device | None:

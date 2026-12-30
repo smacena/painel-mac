@@ -310,11 +310,12 @@ class PhoneHistoryStore(
                 }
                 return@load false
             }
+            var rewriteSnapshot: Snapshot? = null
             stateMutex.withLock {
                 // Uma limpeza confirmada pode ter vencido a corrida.
                 if (!loaded) {
                     val now = System.currentTimeMillis()
-                    history.restorePhone(
+                    val expiredDropped = history.restorePhone(
                         stored?.phone?.map { it.toDomain() }.orEmpty(), now,
                     )
                     history.restorePinned(
@@ -323,6 +324,23 @@ class PhoneHistoryStore(
                     loaded = true
                     loadAttempted = true
                     _unreadable.value = false
+                    if (expiredDropped > 0) {
+                        // Expirado descartado na carga sai do arquivo já,
+                        // não só na próxima mutação.
+                        rewriteSnapshot = nextSnapshotLocked()
+                    }
+                }
+            }
+            // Persistência fora do mutex de estado, como nas mutações.
+            // Falha aqui não torna o histórico ilegível: o estado em
+            // memória está certo e a próxima gravação regrava tudo.
+            rewriteSnapshot?.let { snapshot ->
+                if (!persist(snapshot)) {
+                    _persistError.value = true
+                    DiagLog.log(
+                        "Regravação sem expirados falhou; arquivo antigo " +
+                            "continua até a próxima gravação",
+                    )
                 }
             }
             true

@@ -7,8 +7,10 @@ ignorados; numérico inválido e hash de commit solto entram.
 """
 
 import argparse
+import json
 import os
 import stat
+from pathlib import Path
 
 import pytest
 
@@ -23,6 +25,14 @@ from painelmac.clipboard import (
 from painelmac.config import ClipboardConfig
 
 COMMIT_HASH = "abcdef0123456789abcdef0123456789abcdef01"  # 40 hex
+
+# R7-2: casos compartilhados com o Android (contracts/secret_cases.json).
+# Segredos falsos vão em "parts" e o teste concatena: nenhum padrão
+# completo existe literal no repositório (secret scanning do GitHub).
+SECRET_CASES = json.loads(
+    (Path(__file__).resolve().parents[2] / "contracts" / "secret_cases.json")
+    .read_text(encoding="utf-8")
+)["cases"]
 
 
 class FakeReader:
@@ -67,6 +77,36 @@ def make_monitor():
     monitor = ClipboardMonitor(reader, cfg, store)
     monitor._last_change = 0
     return reader, store, monitor
+
+
+# ------------------------------------------------- R7-2/R7-4/R7-5 casos
+def test_secret_cases_file_is_well_formed():
+    ids = [case["id"] for case in SECRET_CASES]
+    assert len(ids) == len(set(ids))  # ids únicos
+    assert len(SECRET_CASES) >= 50
+    for case in SECRET_CASES:
+        # Texto em "text" OU em "parts" (concatenadas), nunca os dois.
+        assert ("text" in case) != ("parts" in case), case["id"]
+        if "parts" in case:
+            assert len(case["parts"]) >= 2, case["id"]
+            assert all(isinstance(part, str) and part for part in case["parts"])
+        assert isinstance(case["secret"], bool), case["id"]
+        if case.get("source_dependent"):
+            # Dependente de origem: precisa dizer de onde veio a cópia
+            # (é o que o Android pula e o agente usa).
+            assert case.get("source_app") or case.get("source_bundle_id")
+
+
+@pytest.mark.parametrize(
+    "case", SECRET_CASES, ids=[case["id"] for case in SECRET_CASES]
+)
+def test_shared_secret_cases(case):
+    text = case["text"] if "text" in case else "".join(case["parts"])
+    assert looks_like_secret(
+        text,
+        source_app=case.get("source_app"),
+        source_bundle_id=case.get("source_bundle_id"),
+    ) is case["secret"]
 
 
 # --------------------------------------------------------------------- N2

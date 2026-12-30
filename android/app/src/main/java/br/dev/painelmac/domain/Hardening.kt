@@ -117,3 +117,45 @@ object SettingsRetryPolicy {
         return minOf(30_000L, 1_000L shl shift)
     }
 }
+
+/**
+ * Nome de Mac gravado/exibido: no máximo 80 caracteres e sem caracteres
+ * de controle, em TODOS os caminhos (pareamento, renomear, leitura).
+ * Sem o corte na renomeação, nome com 500 caracteres era gravado e a
+ * leitura seguinte descartava o Mac inteiro — ele sumia da lista.
+ */
+object MacName {
+    const val MAX_CHARS = 80
+
+    /** Para gravar: sem controle, aparado, cortado, nunca vazio se há fallback. */
+    fun sanitize(raw: String, fallback: String = ""): String =
+        raw.filter { !it.isISOControl() }
+            .trim()
+            .take(MAX_CHARS)
+            .trim()
+            .ifEmpty { fallback }
+
+    /**
+     * Para o campo de texto enquanto digita: corta em 80 e tira controle,
+     * mas não apara — senão não dá para digitar espaço entre palavras.
+     */
+    fun sanitizeInput(raw: String): String =
+        raw.filter { !it.isISOControl() }.take(MAX_CHARS)
+}
+
+/**
+ * showWhenLocked só enquanto a rota do painel está visível: com o modo
+ * painel ligado, pareamento/configurações/dispositivos/processos NÃO
+ * ficam acessíveis sobre a tela de bloqueio.
+ */
+object PanelLockPolicy {
+    fun showWhenLocked(
+        panelEnabled: Boolean,
+        showWhenLockedSetting: Boolean,
+        panelRouteVisible: Boolean,
+    ): Boolean = panelEnabled && showWhenLockedSetting && panelRouteVisible
+
+    /** Rota de navegação do painel ("panel/{macId}"). */
+    fun isPanelRoute(route: String?): Boolean =
+        route != null && (route == "panel" || route.startsWith("panel/"))
+}

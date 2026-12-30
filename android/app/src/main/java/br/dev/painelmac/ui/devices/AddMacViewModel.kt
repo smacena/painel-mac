@@ -7,6 +7,7 @@ import br.dev.painelmac.data.model.MacDevice
 import br.dev.painelmac.data.remote.ApiResult
 import br.dev.painelmac.data.remote.MacEndpoint
 import br.dev.painelmac.diagnostics.DiagLog
+import br.dev.painelmac.domain.MacName
 import br.dev.painelmac.domain.PairingCode
 import br.dev.painelmac.domain.TlsFingerprint
 import br.dev.painelmac.domain.PairingParser
@@ -167,7 +168,7 @@ class AddMacViewModel(
                         is ApiResult.Success -> {
                             val mac = MacDevice(
                                 id = UUID.randomUUID().toString(),
-                                name = sanitizeMacName(
+                                name = MacName.sanitize(
                                     form.name.trim()
                                         .ifEmpty { info.data.machineName },
                                     endpoint.host,
@@ -224,7 +225,7 @@ class AddMacViewModel(
                 // foi consumido e perder o token aqui obrigaria a reparear.
                 val mac = MacDevice(
                     id = UUID.randomUUID().toString(),
-                    name = sanitizeMacName(
+                    name = MacName.sanitize(
                         preferredName?.takeIf { it.isNotBlank() }
                             ?: pair.machineName,
                         endpoint.host,
@@ -243,7 +244,7 @@ class AddMacViewModel(
                 // pareamento salvo nem finge sucesso silencioso.
                 when (val info = container.apiClient.info(endpoint, pair.token)) {
                     is ApiResult.Success -> {
-                        val infoName = sanitizeMacName(
+                        val infoName = MacName.sanitize(
                             info.data.machineName, endpoint.host,
                         )
                         val named = if (preferredName.isNullOrBlank() &&
@@ -305,6 +306,25 @@ class AddMacViewModel(
                     show(strings.saveFailed, isError = true)
                     null
                 } else {
+                    // Re-pareamento do mesmo Mac: revoga o deviceId
+                    // anterior com o token novo, para os dispositivos
+                    // não se acumularem até o limite no agente.
+                    // Best-effort: falha aqui não desfaz o pareamento
+                    // salvo (o anterior pode ser revogado à mão).
+                    val previousDeviceId = outcome.previousDeviceId
+                    if (previousDeviceId != null) {
+                        when (container.apiClient.revokeDevice(
+                            saved, previousDeviceId,
+                        )) {
+                            is ApiResult.Success -> DiagLog.log(
+                                "Dispositivo anterior revogado no Mac",
+                            )
+                            else -> DiagLog.log(
+                                "Não revogou o dispositivo anterior; " +
+                                    "revogue em Dispositivos pareados",
+                            )
+                        }
+                    }
                     if (announceSuccess) {
                         show(strings.success, isError = false)
                     }
@@ -343,11 +363,6 @@ class AddMacViewModel(
         )
     }
 }
-
-/** Nome vindo da rede: sem controles, limitado, nunca vazio. */
-private fun sanitizeMacName(raw: String, fallback: String): String =
-    raw.filter { !it.isISOControl() }.trim().take(80)
-        .ifEmpty { fallback }
 
 /** Textos resolvidos na UI para o ViewModel não guardar strings fixas. */
 data class PairingStrings(

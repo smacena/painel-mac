@@ -38,6 +38,7 @@ from ..config import (
 from ..devices import DeviceStore, PairingManager
 from ..discovery import Discovery
 from ..history import History, compute_aggregate
+from ..log_rotation import rotate_launchd_logs
 from ..models import StatsResponse
 from ..security import RateLimiter
 
@@ -46,6 +47,7 @@ logger = logging.getLogger("painelmac.server")
 MAX_WS_CLIENTS = 5
 MAX_WS_CLIENTS_PER_DEVICE = 3
 CLIPBOARD_DENY_RECHECK_SECONDS = 30.0  # recheque do alwaysDeny sem thread
+LOG_ROTATION_CHECK_SECONDS = 30.0  # teto dos logs do launchd (R7-9)
 WS_SEND_TIMEOUT = 3.0
 WS_LOCK_TIMEOUT = 5.0
 WS_CLOSE_TIMEOUT = 2.0
@@ -173,6 +175,7 @@ class AgentState:
         # isto, cliente novo esperava o idle inteiro (até 300 s).
         self._collect_wake: asyncio.Event | None = None
         self._next_deny_recheck = 0.0
+        self._next_log_rotation_check = 0.0
         self._background_tasks: set[asyncio.Task] = set()
         self._config_hash: str | None = self._file_hash(config_path())
         self._bad_config_hash: str | None = None
@@ -430,10 +433,35 @@ class AgentState:
             await asyncio.sleep(LOCAL_POLL_SECONDS)
             try:
                 await self._poll_local_commands()
+                # mDNS (N11): reverifica o IP a cada ~30 s e re-anuncia
+                # se a rede apareceu/mudou; nunca anuncia loopback.
+                if self.discovery is not None and self.discovery.due():
+                    await self._run_io(self.discovery.refresh)
+                await self._maybe_rotate_launchd_logs()
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("Falha ao aplicar comandos/configuração locais.")
+
+    async def _maybe_rotate_launchd_logs(
+        self, now: float | None = None
+    ) -> bool:
+        """Verificação periódica do teto dos logs do launchd (R7-9).
+
+        A rotação da inicialização não limita um processo que nunca
+        reinicia escrevendo no stderr (crash-loop): o poll local
+        reverifica a cada LOG_ROTATION_CHECK_SECONDS, fora do event
+        loop (copiar 1 MB não pode travar o health). Na demo não
+        mexe nos logs reais. Devolve True se verificou nesta chamada.
+        """
+        if self.demo:
+            return False
+        moment = time.monotonic() if now is None else now
+        if moment < self._next_log_rotation_check:
+            return False
+        self._next_log_rotation_check = moment + LOG_ROTATION_CHECK_SECONDS
+        await self._run_io(rotate_launchd_logs)
+        return True
 
     async def apply_config(self, new_config: Config) -> None:
         """Aplica configuração recarregada sem reiniciar o agente.

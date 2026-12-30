@@ -355,3 +355,38 @@ Registradas durante a geração (20/12/2026), conforme a seção 17 da spec.
   móvel. IME dividido enfim (captura/imagens/painel), movimento
   mecânico conferido por multiset de linhas; compilação só o CI
   prova.
+
+- **Rodada 6 (auditoria v3, 2026-12-27).** A v3 auditou o commit
+  antigo `760ebdc` (o mesmo da v2), então N1–N7 já estavam feitos na
+  Rodada 5; entraram os novos N8–N19 e só as pontas que faltavam
+  (N2 no Android, `agent.out.log` no N6). Versão declarada 1.2.0
+  (Android `versionCode` 3); README aponta para a estável `v1.2.0`.
+  Decisões novas: (a) o QR da janela de pareamento do Mac codifica a
+  linha `URL do QR:` que a CLI embutida já imprime — formato
+  `painelmac://pair?…` intacto, sem o Swift remontar host/porta/
+  fingerprint e sem risco de divergir do agente; fechar a janela não
+  gera código novo (quem quiser outro pede pelo menu). (b) O aviso de
+  certificado a ≤ 30 dias no app do Mac lê a validade direto de
+  `~/.painel-mac/tls/cert.pem` (Security framework), sem depender de
+  campo novo na API nem quebrar se o arquivo/HTTPS não existir; um
+  alerta por execução do app mais item permanente no menu enquanto
+  valer. (c) Temperatura é recurso só de Mac Intel: em Apple Silicon
+  é informado indisponível e a documentação não manda criar regra de
+  `sudoers` para um amostrador que não existe lá.
+
+- **Rodada 7 (auditoria v4, 2026-12-28).** Versão 1.3.0 (Android
+  `versionCode` 4). Decisões novas: (a) os casos do filtro de
+  segredos vivem em `contracts/secret_cases.json`, lidos pelos dois
+  lados, com segredos falsos em `parts` para o secret scanning não
+  bloquear o push; (b) a exceção do CVE-2026-137940 do Pillow tem
+  prazo automático — o CI falha quando houver versão corrigida no
+  PyPI, em vez de data de revisão manual; (c) sem rede local o QR
+  de pareamento usa o nome `.local` do hostname do sistema (não o
+  `machine_name` configurado), porque é esse nome que o Bonjour
+  resolve; (d) rotação de log copia e trunca no mesmo inode, nunca
+  renomeia, para o descritor do `launchd` continuar limitado;
+  (e) `POST /api/v1/pair` com `Authorization` válido substitui o
+  dispositivo sem contar no limite — adição compatível ao contrato
+  `api_version` 1, RateLimiter intacto (429 prévio continua valendo
+  mesmo com token válido). R7-7 (assets da v1.0.0) e R7-10
+  (Dependabot) fora desta rodada.

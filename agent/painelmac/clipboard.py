@@ -46,11 +46,21 @@ _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 # Todos os padrões têm quantificadores limitados e prefixos fixos: a busca
 # é linear no tamanho do texto (sem ReDoS). O JWT é validado à mão abaixo.
 _SECRET_PREFIX_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{8,256}|ghp_[A-Za-z0-9]{10,256}"
-    r"|gho_[A-Za-z0-9]{10,256}|github_pat_[A-Za-z0-9_]{10,256})"
+    r"(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{8,256}"
+    r"|sk_(?:live|test)_[A-Za-z0-9]{8,256}"
+    r"|ghp_[A-Za-z0-9]{10,256}|gho_[A-Za-z0-9]{10,256}"
+    r"|github_pat_[A-Za-z0-9_]{10,256}"
+    r"|glpat-[A-Za-z0-9_-]{8,256}|npm_[A-Za-z0-9]{10,256}"
+    r"|AIza[A-Za-z0-9_-]{10,256})"
 )
 _AWS_RE = re.compile(r"AKIA[0-9A-Z]{16}")
 _SLACK_RE = re.compile(r"(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{8,256}")
+# URL de webhook carrega o segredo no caminho (R7-5): o host sozinho,
+# sem identificadores depois da barra, é só documentação e passa.
+_WEBHOOK_RE = re.compile(
+    r"(?i)(?:hooks\.slack\.com/services/|discord\.com/api/webhooks/)"
+    r"[A-Za-z0-9_-]{4,256}(?:/[A-Za-z0-9._-]{4,256}){0,3}"
+)
 # URL com credencial longa na query (token/secret/key/auth/api_key/...);
 # senha na query conta mesmo curta. Valor curto (ex.: ?token=abc12) não é
 # credencial plausível e continua passando, como antes.
@@ -240,11 +250,25 @@ def _contains_secret_hex(text: str, *, from_terminal: bool) -> bool:
 
 
 def _is_path_or_filename(token: str) -> bool:
-    """Caminho (/..., ~/...) ou nome de arquivo com extensão conhecida."""
+    """Caminho ou nome de arquivo com extensão conhecida (R7-4).
+
+    Uma única barra não basta: segredo em base64 começando com ``/``
+    passava como caminho. Caminho absoluto só com 2+ barras ou
+    extensão conhecida, e ``+``/``=`` (cara de base64) derrubam a
+    exceção em qualquer forma — caminho de verdade com esses sinais
+    é raro, e falso positivo aqui só perde um item do histórico.
+    """
+    if "+" in token or "=" in token:
+        return False
     if token.startswith("~/"):
         return True
-    if token.startswith("/") and not token.startswith("//"):
+    if (
+        token.startswith("/")
+        and not token.startswith("//")
+        and token.count("/") >= 2
+    ):
         return True
+    # Uma barra só: cai para a checagem de extensão conhecida abaixo.
     basename = token.rsplit("/", 1)[-1]
     stem, dot, extension = basename.rpartition(".")
     return bool(
@@ -264,6 +288,7 @@ def _is_benign_url(token: str) -> bool:
         _BENIGN_URL_RE.match(token)
         and not _USERINFO_URL_RE.search(token)
         and not _URL_SECRET_QUERY_RE.search(token)
+        and not _WEBHOOK_RE.search(token)
     )
 
 
@@ -288,6 +313,8 @@ def looks_like_secret(
     if _URL_SECRET_QUERY_RE.search(stripped):
         return True
     if _AWS_RE.search(stripped) or _SLACK_RE.search(stripped):
+        return True
+    if _WEBHOOK_RE.search(stripped):
         return True
     if _PRIVATE_KEY_RE.search(stripped) or _looks_like_jwt(stripped):
         return True
@@ -342,8 +369,16 @@ def classify_kind(text: str) -> str:
 
 
 def make_preview(text: str) -> tuple[str, bool]:
+    """Prévia de uma linha (até 200 caracteres) e se ela difere do texto.
+
+    ``truncated`` é verdadeiro sempre que a prévia NÃO é o texto inteiro
+    (corte nos 200 ou quebra de linha virando espaço): quem cola a prévia
+    quando ``truncated`` é falso (apps antigos, N8) nunca perde as
+    quebras de linha de um texto curto.
+    """
     flat = text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
-    return flat[:200], len(text) > 200
+    preview = flat[:200]
+    return preview, preview != text
 
 
 # Contador acumulado de itens ignorados pelo filtro de segredos. O status
@@ -962,59 +997,103 @@ class ClipboardMonitor:
         ):
             return None  # parou durante a leitura: descarta sem gravar
         self._last_change = change_before
-        if pending is None:
+        if not pending:
             return None
-        kind, args = pending
-        if kind == "ignored_secret":
+        if pending[0][0] == "ignored_secret":
             # Conta só aqui: leitura estável e geração válida, uma vez
             # por item ignorado (mudança no meio da leitura não conta).
             self._note_ignored_secret()
             return None
-        if kind == "image":
-            png_bytes, width, height, thumb, source_name = args
-            return self.store.add_image(
-                png_bytes, width, height, thumb,
-                source_app=source_name, now=moment, expected=capture,
-            )
-        text, source_name = args
-        return self.store.add_text(
-            text, source_app=source_name, now=moment, expected=capture
-        )
+        # Imagem primeiro, texto por último (fica no topo, N10). Devolve
+        # o último item gravado — o texto, quando os dois entram.
+        recorded: ClipboardItem | None = None
+        for kind, args in pending:
+            if kind == "image":
+                png_bytes, width, height, thumb, source_name = args
+                item = self.store.add_image(
+                    png_bytes, width, height, thumb,
+                    source_app=source_name, now=moment, expected=capture,
+                )
+            else:
+                text, source_name = args
+                item = self.store.add_text(
+                    text, source_app=source_name, now=moment, expected=capture
+                )
+            if item is not None:
+                recorded = item
+        return recorded
 
-    def _read_capture(self, now: float) -> tuple[str, tuple] | None:
-        """Lê e filtra sem gravar no store (quem grava é ``poll_once``)."""
+    def _read_capture(self, now: float) -> list[tuple[str, tuple]]:
+        """Lê e filtra sem gravar no store (quem grava é ``poll_once``).
+
+        Devolve os itens a registrar, na ordem de gravação: imagem e
+        texto juntos (planilha, N10) geram DOIS itens, o texto por
+        último para ficar no topo. Os filtros valem para cada um; texto
+        que parece segredo descarta também a imagem (a captura pode
+        mostrar o mesmo segredo).
+        """
         types = self.reader.types()
         if PRIVACY_TYPES.intersection(types):
-            return None
+            return []
         if FILE_URL_TYPE in types:
             # Cópia de arquivo no Finder: nem imagem (ícone) nem o texto
             # com o caminho entram no histórico.
-            return None
+            return []
         source_name, bundle_id = self.reader.frontmost_app()
         if bundle_id and bundle_id in self.config.ignored_apps:
-            return None
+            return []
         images_on = self.config.images.enabled
         has_image = PNG_TYPE in types or TIFF_TYPE in types
-        if images_on and has_image:
+        image_candidate = images_on and has_image
+        text_item: tuple[str, tuple] | None = None
+        if TEXT_TYPE in types:
+            text = self.reader.read_text()
+            if text is not None and text.strip():
+                size = len(text.encode("utf-8"))
+                oversize = size > self.config.max_item_kb * 1024
+                # A varredura de segredos é limitada a 1 MB (teto do
+                # max_item_kb). Texto acima do limite só é varrido se
+                # houver imagem acompanhante a proteger — e texto
+                # gigante demais para varrer descarta os dois (falha
+                # fechado: a imagem pode mostrar o segredo).
+                scannable = not oversize or (
+                    image_candidate and size <= 1024 * 1024
+                )
+                if (
+                    self.config.ignore_secret_like
+                    and scannable
+                    and looks_like_secret(
+                        text, source_app=source_name, source_bundle_id=bundle_id
+                    )
+                ):
+                    logger.info(
+                        "Item da área de transferência ignorado por parecer segredo."
+                    )
+                    return [("ignored_secret", ())]
+                if oversize:
+                    # Texto grande demais cai sozinho; a imagem
+                    # acompanhante ainda pode entrar (se varrida acima).
+                    logger.info(
+                        "Item da área de transferência ignorado pelo tamanho: %d bytes.",
+                        size,
+                    )
+                    if (
+                        image_candidate
+                        and self.config.ignore_secret_like
+                        and size > 1024 * 1024
+                    ):
+                        return []
+                else:
+                    text_item = ("text", (text, source_name))
+        pending: list[tuple[str, tuple]] = []
+        if image_candidate:
             image = self._read_image(source_name)
             if image is not None:
-                return image
+                pending.append(image)
             # Imagem grande/inválida não descarta o texto acompanhante.
-        if TEXT_TYPE not in types:
-            return None
-        text = self.reader.read_text()
-        if text is None or not text.strip():
-            return None
-        size = len(text.encode("utf-8"))
-        if size > self.config.max_item_kb * 1024:
-            logger.info("Item da área de transferência ignorado pelo tamanho: %d bytes.", size)
-            return None
-        if self.config.ignore_secret_like and looks_like_secret(
-            text, source_app=source_name, source_bundle_id=bundle_id
-        ):
-            logger.info("Item da área de transferência ignorado por parecer segredo.")
-            return ("ignored_secret", ())
-        return ("text", (text, source_name))
+        if text_item is not None:
+            pending.append(text_item)
+        return pending
 
     def _note_ignored_secret(self) -> None:
         """Conta um item ignorado pelo filtro (memória + total persistido)."""

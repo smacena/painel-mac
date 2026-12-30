@@ -363,8 +363,15 @@ class WidgetUpdateWorker(
                                 remove(KeyUpdatedAt)
                                 remove(KeyUpdatedAtMs)
                             }
-                            this[KeyStatus] = applicationContext
-                                .getString(R.string.widget_no_connection)
+                            this[KeyStatus] = applicationContext.getString(
+                                if (result is ApiResult.NetworkError &&
+                                    result.certificateChanged
+                                ) {
+                                    R.string.conn_certificate_changed
+                                } else {
+                                    R.string.widget_no_connection
+                                },
+                            )
                         }
                     }
                     widget.update(applicationContext, glanceId)

@@ -29,6 +29,8 @@ sealed interface SocketEvent {
         val message: String,
         /** Host/TLS inválido: reconectar não resolve. */
         val configError: Boolean = false,
+        /** Fingerprint não confere: certificado do Mac mudou. */
+        val certificateChanged: Boolean = false,
     ) : SocketEvent
 }
 
@@ -50,6 +52,16 @@ private fun isTlsConfigFailure(error: Throwable): Boolean {
         cause = cause.cause
     }
     return false
+}
+
+/** Responde ao fechamento iniciado pelo servidor ecoando código/motivo. */
+private fun respondToClosing(webSocket: WebSocket, code: Int, reason: String) {
+    try {
+        webSocket.close(code, reason)
+    } catch (error: IllegalArgumentException) {
+        // Motivo longo demais para o frame de resposta: fecha normal.
+        webSocket.close(1000, null)
+    }
 }
 
 /**
@@ -108,6 +120,21 @@ class StatsSocket(private val apiClient: ApiClient) {
                     }
                 }
 
+                override fun onClosing(
+                    webSocket: WebSocket,
+                    code: Int,
+                    reason: String,
+                ) {
+                    // Fechamento iniciado pelo servidor (4401 revogado,
+                    // 4429/1013 limite): sem onClosing o OkHttp entrega
+                    // falha de rede e o código se perde — reconexão sem
+                    // fim com "Sem conexão". Responde e entrega o
+                    // código/motivo uma única vez (terminalSent); o
+                    // onClosed seguinte é deduplicado.
+                    respondToClosing(webSocket, code, reason)
+                    sendTerminal(SocketEvent.Closed(code, reason))
+                }
+
                 override fun onClosed(
                     webSocket: WebSocket,
                     code: Int,
@@ -125,6 +152,8 @@ class StatsSocket(private val apiClient: ApiClient) {
                         SocketEvent.Failure(
                             throwable.message ?: "Falha no WebSocket",
                             configError = isTlsConfigFailure(throwable),
+                            certificateChanged =
+                                isCertificateChangedFailure(throwable),
                         ),
                     )
                 }
@@ -167,6 +196,8 @@ sealed interface ClipboardSocketEvent {
     data class Failure(
         val message: String,
         val configError: Boolean = false,
+        /** Fingerprint não confere: certificado do Mac mudou. */
+        val certificateChanged: Boolean = false,
     ) : ClipboardSocketEvent
 }
 
@@ -229,6 +260,18 @@ class ClipboardSocket(private val apiClient: ApiClient) {
                 }
             }
 
+            override fun onClosing(
+                webSocket: WebSocket,
+                code: Int,
+                reason: String,
+            ) {
+                // Idem socket de estatísticas: 4401 (revogado) e 4409
+                // (histórico desativado no Mac) chegam por onClosing;
+                // sem isto viram falha de rede e reconexão sem fim.
+                respondToClosing(webSocket, code, reason)
+                sendTerminal(ClipboardSocketEvent.Closed(code, reason))
+            }
+
             override fun onClosed(
                 webSocket: WebSocket,
                 code: Int,
@@ -246,6 +289,8 @@ class ClipboardSocket(private val apiClient: ApiClient) {
                     ClipboardSocketEvent.Failure(
                         throwable.message ?: "Falha no WebSocket",
                         configError = isTlsConfigFailure(throwable),
+                        certificateChanged =
+                            isCertificateChangedFailure(throwable),
                     ),
                 )
             }

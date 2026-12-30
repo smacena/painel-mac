@@ -8,6 +8,7 @@ de sistema selado e somente leitura do APFS.
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import platform
 import subprocess
@@ -29,6 +30,8 @@ from .models import (
     StatsResponse,
     iso_utc,
 )
+
+logger = logging.getLogger("painelmac.collector")
 
 PRIMARY_MOUNT = "/System/Volumes/Data"
 IGNORED_MOUNTS = {
@@ -111,6 +114,21 @@ def battery_from_psutil(raw: Any) -> BatteryInfo | None:
     )
 
 
+def temperature_supported(
+    machine: str | None = None, system: str | None = None
+) -> bool:
+    """Temperatura só em Mac Intel (N16).
+
+    A leitura usa ``powermetrics --samplers smc``, amostrador dos Macs
+    Intel; no Apple Silicon (arm64) ele não entrega a temperatura da
+    CPU. Em arm64 o recurso é informado como indisponível
+    (``features.temperature = false``) mesmo se a configuração pedir.
+    """
+    os_name = (system if system is not None else sys.platform).lower()
+    arch = (machine if machine is not None else platform.machine()).lower()
+    return os_name == "darwin" and arch not in ("arm64", "aarch64")
+
+
 def _sysctl(name: str) -> str | None:
     if sys.platform != "darwin":
         return None
@@ -132,6 +150,7 @@ class Collector:
         self._temperature_cache: tuple[float, float | None] | None = None
         self._temperature_lock = threading.Lock()
         self._temperature_refreshing = False
+        self._temperature_warned = False
         self._prev_network: tuple[int, int, float] | None = None
         self._process_objects: dict[int, psutil.Process] = {}
         self._process_cache: tuple[float, list[ProcessInfo]] | None = None
@@ -159,9 +178,17 @@ class Collector:
 
         virtual = psutil.virtual_memory()
         swap = psutil.swap_memory()
+        # N12: no macOS o psutil calcula `used` como ativa+fixa, mas o
+        # percentual como (total-disponível)/total — "X de Y" não batia
+        # com o %. Enviar used = total-available mantém os dois coerentes
+        # (contrato inalterado).
+        memory_total = int(virtual.total)
+        memory_used = min(
+            memory_total, max(0, memory_total - int(virtual.available))
+        )
         memory = MemoryInfo(
-            total=int(virtual.total),
-            used=int(virtual.used),
+            total=memory_total,
+            used=memory_used,
             available=int(virtual.available),
             percent=round(float(virtual.percent), 1),
             swap_total=int(swap.total),
@@ -236,7 +263,20 @@ class Collector:
         senha) se não houver regra NOPASSWD, e a falha vira ``None``
         silencioso. A leitura roda em thread; a amostra usa o cache.
         """
-        if not self.enable_temperature or sys.platform != "darwin":
+        if not self.enable_temperature:
+            return None
+        if not temperature_supported():
+            # N16: arm64 (Apple Silicon) não tem o amostrador smc do
+            # powermetrics; nem tenta (sem sudo à toa) e avisa uma vez.
+            if not self._temperature_warned:
+                self._temperature_warned = True
+                logger.warning(
+                    "Temperatura indisponível nesta máquina (%s/%s): a "
+                    "leitura via powermetrics --samplers smc é de Macs "
+                    "Intel; no Apple Silicon (arm64) o recurso fica "
+                    "desligado mesmo com enable_temperature ligado.",
+                    sys.platform, platform.machine(),
+                )
             return None
         now = time.monotonic()
         with self._temperature_lock:
