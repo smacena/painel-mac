@@ -9,7 +9,7 @@ description = "Agente do Painel Mac: métricas do Mac na rede local"
 requires-python = ">=3.11,<3.14"
 dependencies = [
     "psutil==7.2.2",
-    "fastapi==0.168.5",
+    "fastapi==0.170.3",
     "uvicorn[standard]==0.58.0",
     "pydantic==2.14.4",
     "zeroconf==0.154.1",
