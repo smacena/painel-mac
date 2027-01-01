@@ -24,9 +24,13 @@ class LocalNameDns(
         }
         val found = runBlocking {
             withTimeoutOrNull(TIMEOUT_MS) {
-                discover().first { list ->
-                    list.any { it.hostName.equals(hostname, ignoreCase = true) }
-                }
+                runCatching {
+                    discover().first { list ->
+                        list.any {
+                            it.hostName.equals(hostname, ignoreCase = true)
+                        }
+                    }
+                }.getOrNull()
             }
         }
         val mac = found?.firstOrNull {
