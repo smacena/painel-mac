@@ -17,6 +17,7 @@ data class DiscoveredMac(
     val displayName: String,
     val host: String,
     val port: Int,
+    val hostName: String? = null,
 )
 
 /**
@@ -141,6 +142,12 @@ class MacDiscovery(private val context: Context) {
                 } catch (error: Exception) {
                     null
                 }
+                val txtHost = try {
+                    serviceInfo.attributes["host"]
+                        ?.let { String(it, Charsets.UTF_8) }
+                } catch (error: Exception) {
+                    null
+                }
                 val display = txtName?.takeIf { it.isNotBlank() }
                     ?: serviceInfo.serviceName
                         .removeSuffix(" (Painel Mac)")
@@ -163,6 +170,7 @@ class MacDiscovery(private val context: Context) {
                             displayName = display,
                             host = hostAddress,
                             port = serviceInfo.port,
+                            hostName = txtHost,
                         )
                         emitLocked()
                         true

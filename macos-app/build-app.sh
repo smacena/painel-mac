@@ -23,7 +23,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_DIR="$ROOT/macos-app"
 DIST="$APP_DIR/dist"
 APP="$DIST/PainelMac.app"
-VERSION="${PAINELMAC_VERSION:-1.3.0}"
+VERSION="${PAINELMAC_VERSION:-1.3.1}"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 PYINSTALLER_VERSION="6.11.1"
 # pip fixo, igual ao agent/scripts/install.sh (N6): nada de

@@ -399,3 +399,7 @@ Registradas durante a geração (20/12/2026), conforme a seção 17 da spec.
   compileSdk 37 e AGP ≥ 9.1). A cadeia atual (Gradle 8.13 + AGP
   8.13.2 + compileSdk 36) fica até um incremento próprio de
   AGP/Gradle/compileSdk; o Dependabot ignora esses quatro até lá.
+- **Rodada 8 (auditoria v5, 2027-01-01).** Versão 1.3.1. O
+  resolvedor `.local` próprio só atua abaixo da API 31 e casa o
+  nome salvo com o TXT `host` do anúncio; a regra do Dependabot
+  cai quando a cadeia AGP 9.1+/compileSdk 37 entrar.

@@ -131,11 +131,23 @@ class ImeSmokeTest {
                 )
                 // Foca o campo: é o que faz o sistema abrir o IME.
                 clickNodeOrParent(field!!)
-                Thread.sleep(1_500)
+                // R8-4: o painel do teclado precisa aparecer de verdade.
+                val space = waitForText("espaço")
+                assertNotNull(
+                    "painel do teclado não apareceu; visível: " +
+                        visibleTexts(),
+                    space,
+                )
+                assertTrue(clickNodeOrParent(space!!))
+                Thread.sleep(500)
+                val after = visibleTexts()
+                assertTrue(
+                    "espaço não chegou ao campo; visível: $after",
+                    after.split(" | ").any { it == " " || it.endsWith(" ") && it.isNotBlank() },
+                )
                 scenario.onActivity { activity ->
                     assertFalse(activity.isFinishing)
                 }
-                assertNotNull(uiAutomation().rootInActiveWindow)
             }
         } finally {
             if (selected && previous.isNotBlank() && previous != "null") {

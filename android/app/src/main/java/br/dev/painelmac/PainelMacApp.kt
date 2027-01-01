@@ -6,6 +6,7 @@ import br.dev.painelmac.data.local.KeystoreCrypto
 import br.dev.painelmac.data.local.SettingsStore
 import br.dev.painelmac.data.remote.ApiClient
 import br.dev.painelmac.data.remote.ClipboardSocket
+import br.dev.painelmac.data.remote.LocalNameDns
 import br.dev.painelmac.data.remote.MacDiscovery
 import br.dev.painelmac.data.remote.StatsSocket
 import br.dev.painelmac.data.repository.MacRepository
@@ -24,10 +25,10 @@ class AppContainer(application: Application) {
      */
     val appScope: CoroutineScope =
         CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val apiClient: ApiClient = ApiClient()
+    val discovery: MacDiscovery = MacDiscovery(application)
+    val apiClient: ApiClient = ApiClient(LocalNameDns({ discovery.discover() }))
     val statsSocket: StatsSocket = StatsSocket(apiClient)
     val clipboardSocket: ClipboardSocket = ClipboardSocket(apiClient)
-    val discovery: MacDiscovery = MacDiscovery(application)
     val settingsStore: SettingsStore = SettingsStore(
         application, KeystoreCrypto(KeystoreCrypto.ALIAS_TOKENS),
     )

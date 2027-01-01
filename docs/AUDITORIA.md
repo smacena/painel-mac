@@ -600,3 +600,18 @@ desta rodada de código. Versão declarada 1.3.0 (Android
   antigo na mesma gravação, sem contar no limite de 10, e fecha os
   WebSockets dele (4401); token inválido/ausente mantém o
   comportamento atual. Adição compatível, `api_version` 1.
+
+## Rodada 8 (auditoria v5, 2027-01-01)
+
+- **R8-1:** v1.3.1 a partir da main, com a correção do teclado
+  (`1ffd391`) e os demais itens desta rodada.
+- **R8-2:** o app envia o token salvo só para o mesmo
+  endereço/porta (e fingerprint com TLS) ao re-parear.
+- **R8-3:** Android < 12 resolve `.local` pelo anúncio mDNS
+  (TXT `host`); sem anúncio, erro explicativo.
+- **R8-4:** smoke espera o painel do teclado e toca em espaço.
+- **R8-5:** Dependabot ignora só major/minor da cadeia AGP;
+  patch volta a ser proposto.
+- **R8-6:** webhooks `discordapp.com` e `discord.com/api/vN/`
+  bloqueiam nos dois lados, com casos compartilhados.
+- **R8-7:** textos citam primeiro o app na barra de menus.

@@ -49,7 +49,7 @@ object ClipboardFilter {
     // documentação) não bloqueia. Vale também no meio de frase/URL.
     private val WEBHOOK_RE = Regex(
         "(?:hooks\\.slack\\.com/services/" +
-            "|discord\\.com/api/webhooks/)[A-Za-z0-9_-]{4,256}" +
+            "|discord(?:app)?\\.com/api/(?:v[0-9]+/)?webhooks/)[A-Za-z0-9_-]{4,256}" +
             "(?:/[A-Za-z0-9._-]{4,256}){0,3}",
         RegexOption.IGNORE_CASE,
     )

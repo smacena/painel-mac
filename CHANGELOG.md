@@ -3,6 +3,13 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 versionamento [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.3.1] - 2027-01-01
+
+Rodada 8, da auditoria v5 (R8-1 a R8-7): correção do teclado na
+release, token no re-pareamento, `.local` no Android 9, smoke do
+painel, Dependabot só major/minor, webhooks Discord e textos da
+barra de menus.
+
 ## [1.3.0] - 2026-12-28
 
 Rodada 7, da auditoria v4 (itens R7-1 a R7-6, R7-8, R7-9 e R7-11;

@@ -106,7 +106,7 @@ fun <T> ApiResult<T>.dataOrNull(): T? = (this as? ApiResult.Success)?.data
  * Com HTTPS opcional, aceita somente o certificado com o fingerprint
  * fixado no pareamento (trust manager próprio, só para este host).
  */
-class ApiClient {
+class ApiClient(private val dns: okhttp3.Dns = okhttp3.Dns.SYSTEM) {
     /**
      * LRU com contagem de uso (HTTP e WebSocket separados): cliente em uso
      * nunca é fechado pela expulsão; só sai quando a última referência
@@ -210,6 +210,7 @@ class ApiClient {
 
     private fun buildClient(endpoint: MacEndpoint): OkHttpClient {
         val builder = OkHttpClient.Builder()
+            .dns(dns)
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .writeTimeout(8, TimeUnit.SECONDS)
@@ -308,11 +309,12 @@ class ApiClient {
         endpoint: MacEndpoint,
         code: String,
         deviceName: String,
+        existingToken: String? = null,
     ): ApiResult<PairResponseDto> {
         val body = PainelJson.encodeToString(
             PairRequestDto(code = code, deviceName = deviceName.take(40)),
         )
-        return request(endpoint, "api/v1/pair", token = null, method = "POST", jsonBody = body) {
+        return request(endpoint, "api/v1/pair", token = existingToken, method = "POST", jsonBody = body) {
             PainelJson.decodeFromString<PairResponseDto>(it)
         }
     }

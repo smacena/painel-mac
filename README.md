@@ -37,7 +37,7 @@ A especificação completa está em [`docs/PAINEL-MAC-SPEC.md`](docs/PAINEL-MAC-
 
 ## Onde baixar (canais de release)
 
-- **[`v1.3.0`](https://github.com/smacena/painel-mac/releases/tag/v1.3.0)**
+- **[`v1.3.1`](https://github.com/smacena/painel-mac/releases/tag/v1.3.1)**
   — **release estável atual** (a que o GitHub marca como "Latest"):
   imutável, os arquivos dela nunca são substituídos. **Baixe daqui**
   no dia a dia (`PainelMac.dmg` + APK + `SHA256SUMS`).
@@ -61,7 +61,7 @@ pasta dos arquivos.
 ## Instalação no Mac (caminho principal: app)
 
 1. Baixe o **`PainelMac.dmg`** da release estável
-   **[`v1.3.0`](https://github.com/smacena/painel-mac/releases/tag/v1.3.0)**
+   **[`v1.3.1`](https://github.com/smacena/painel-mac/releases/tag/v1.3.1)**
    (o canal `latest` tem o build mais novo da `main`, ainda sem
    versão estável — ver "Onde baixar" acima).
 2. Abra o DMG e **arraste o PainelMac para Aplicativos**. Não rode de
@@ -154,7 +154,7 @@ enquanto o código estiver válido.
 ## Instalar o app no Fire HD 8
 
 1. Baixe o APK da release estável
-   **[`v1.3.0`](https://github.com/smacena/painel-mac/releases/tag/v1.3.0)**
+   **[`v1.3.1`](https://github.com/smacena/painel-mac/releases/tag/v1.3.1)**
    (o canal `latest` tem o build mais novo da `main`). Normalmente é o
    `app-debug.apk`, assinado com a chave debug pública versionada no
    repositório — todo build usa a mesma chave, então ele atualiza por

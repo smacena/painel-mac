@@ -145,7 +145,12 @@ class Discovery:
                 f"{self.machine_name}{INSTANCE_SUFFIX}.{SERVICE_TYPE}",
                 addresses=[socket.inet_aton(ip)],
                 port=self.port,
-                properties={"v": "1", "name": self.machine_name, "auth": "token"},
+                properties={
+                    "v": "1",
+                    "name": self.machine_name,
+                    "auth": "token",
+                    "host": f"{_sanitize_host_label(socket.gethostname())}.local",
+                },
                 server=f"{_sanitize_host_label(socket.gethostname())}.local.",
             )
             zeroconf = Zeroconf()

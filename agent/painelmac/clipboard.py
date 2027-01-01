@@ -58,7 +58,7 @@ _SLACK_RE = re.compile(r"(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{8,256}")
 # URL de webhook carrega o segredo no caminho (R7-5): o host sozinho,
 # sem identificadores depois da barra, é só documentação e passa.
 _WEBHOOK_RE = re.compile(
-    r"(?i)(?:hooks\.slack\.com/services/|discord\.com/api/webhooks/)"
+    r"(?i)(?:hooks\.slack\.com/services/|discord(?:app)?\.com/api/(?:v\d+/)?webhooks/)"
     r"[A-Za-z0-9_-]{4,256}(?:/[A-Za-z0-9._-]{4,256}){0,3}"
 )
 # URL com credencial longa na query (token/secret/key/auth/api_key/...);

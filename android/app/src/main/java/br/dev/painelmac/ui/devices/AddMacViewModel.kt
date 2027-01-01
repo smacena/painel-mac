@@ -212,7 +212,12 @@ class AddMacViewModel(
             .filter { it.isNotBlank() }
             .joinToString(" ")
             .ifBlank { "Android" }
-        when (val result = container.apiClient.pair(endpoint, code, deviceName)) {
+        val existingToken = existingTokenFor(
+            endpoint, container.settingsStore.current().macs,
+        )
+        when (val result = container.apiClient.pair(
+            endpoint, code, deviceName, existingToken,
+        )) {
             is ApiResult.Success -> {
                 val pair = result.data
                 // Valida a resposta antes de gravar: token fora do formato
@@ -381,3 +386,20 @@ data class PairingStrings(
     val testOk: (String, String) -> String,
     val testOkCode: (String) -> String,
 )
+
+/**
+ * R8-2: token só para o MESMO endereço/porta (e fingerprint, com TLS),
+ * para o agente substituir o dispositivo sem contar no limite.
+ * Nunca para outro endereço.
+ */
+internal fun existingTokenFor(
+    endpoint: MacEndpoint,
+    macs: List<MacDevice>,
+): String? = macs.firstOrNull { mac ->
+    mac.host.equals(endpoint.host, ignoreCase = true) &&
+        mac.port == endpoint.port && mac.tls == endpoint.tls &&
+        (!endpoint.tls ||
+            mac.tlsFingerprint.equals(
+                endpoint.tlsFingerprint, ignoreCase = true,
+            ))
+}?.token

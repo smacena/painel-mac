@@ -43,14 +43,14 @@
     <string name="conn_online">Online</string>
     <string name="conn_offline">Offline</string>
     <string name="unauthorized_title">Pareamento recusado</string>
-    <string name="unauthorized_message">O token deste aparelho foi revogado ou expirou. Pareie novamente no Mac com painelmac pair.</string>
+    <string name="unauthorized_message">O token deste aparelho foi revogado ou expirou. Pareie novamente pelo app Painel Mac na barra de menus do Mac (ou painelmac pair no terminal).</string>
     <string name="update_app">Atualize o app para falar com este agente.</string>
     <string name="update_agent">Atualize o agente no Mac.</string>
 
     <!-- Lista de Macs -->
     <string name="devices_title">Meus Macs</string>
     <string name="devices_empty_title">Nenhum Mac pareado ainda</string>
-    <string name="devices_empty_message">No Mac, rode painelmac pair e escaneie o QR code ou digite o código de 8 caracteres.</string>
+    <string name="devices_empty_message">No Mac, abra o app Painel Mac na barra de menus (ou rode painelmac pair) e escaneie o QR code ou digite o código de 8 caracteres.</string>
     <string name="add_mac">Adicionar Mac</string>
     <string name="mac_default_badge">Padrão</string>
     <string name="mac_set_default">Definir como padrão</string>
@@ -70,10 +70,10 @@
     <string name="add_tab_qr">Escanear QR</string>
     <string name="add_tab_discovery">Na rede</string>
     <string name="add_tab_manual">Manual</string>
-    <string name="qr_explanation">Aponte a câmera para o QR code mostrado por painelmac pair no Mac. O código vale uma vez e por 5 minutos.</string>
+    <string name="qr_explanation">Aponte a câmera para o QR code mostrado pelo app Painel Mac na barra de menus do Mac (ou por painelmac pair). O código vale uma vez e por 5 minutos.</string>
     <string name="qr_permission_needed">É preciso permitir a câmera para escanear o QR code. Você também pode parear pelo código de 8 caracteres na aba Manual.</string>
     <string name="qr_permission_button">Permitir câmera</string>
-    <string name="qr_invalid">QR code inválido. Ele precisa ser o do painelmac pair.</string>
+    <string name="qr_invalid">QR code inválido. Ele precisa ser o do app Painel Mac.</string>
     <string name="qr_scanning">Procurando o QR code…</string>
     <string name="discovery_searching">Procurando Macs na rede…</string>
     <string name="discovery_empty">Nenhum Mac encontrado ainda. Confira se o agente está rodando e se os dois estão na mesma rede. Se passar de 10 segundos, use o QR code ou a aba Manual.</string>
@@ -82,10 +82,10 @@
     <string name="manual_host_label">Endereço (IP ou nome .local)</string>
     <string name="manual_port_label">Porta</string>
     <string name="manual_credential_label">Código de pareamento (8) ou token (43)</string>
-    <string name="manual_credential_hint">O código aparece no Mac com painelmac pair e vale por 5 minutos.</string>
+    <string name="manual_credential_hint">O código aparece no app Painel Mac na barra de menus do Mac (ou com painelmac pair) e vale por 5 minutos.</string>
     <string name="manual_tls_label">HTTPS com certificado fixado</string>
     <string name="manual_tls_fingerprint_label">Fingerprint SHA-256 do certificado</string>
-    <string name="manual_tls_hint">Compare com o valor impresso por painelmac pair no Mac.</string>
+    <string name="manual_tls_hint">Compare com o valor mostrado pelo app Painel Mac no Mac.</string>
     <string name="manual_test_button">Testar conexão</string>
     <string name="manual_pair_button">Parear e salvar</string>
     <string name="manual_test_ok">Mac encontrado: %1$s (agente %2$s).</string>
@@ -93,13 +93,13 @@
     <string name="manual_error_host">Informe um endereço válido, sem espaços.</string>
     <string name="manual_error_port">A porta precisa estar entre 1 e 65535.</string>
     <string name="manual_error_credential">Informe o código de 8 caracteres ou o token de 43 caracteres.</string>
-    <string name="pair_error_invalid_code">Código inválido, expirado ou já usado. Rode painelmac pair no Mac para gerar outro.</string>
+    <string name="pair_error_invalid_code">Código inválido, expirado ou já usado. Gere outro no app Painel Mac na barra de menus do Mac.</string>
     <string name="pair_error_unreachable">Não foi possível alcançar o Mac. Confira o endereço, a porta, o firewall do Mac e se estão na mesma rede.</string>
     <string name="pair_error_rate_limited">Muitas tentativas. Aguarde alguns minutos e tente de novo.</string>
     <string name="pair_error_generic">Não foi possível parear: %1$s</string>
     <string name="pair_success">Mac pareado com sucesso.</string>
     <string name="pair_info_failed_saved">Pareamento salvo, mas a confirmação com o Mac falhou. Abra o Mac na lista para conferir a conexão; se o token tiver sido recusado, pareie de novo.</string>
-    <string name="manual_error_tls_fingerprint">Com HTTPS ligado, informe o fingerprint SHA-256 completo (64 caracteres hexadecimais) impresso pelo painelmac pair.</string>
+    <string name="manual_error_tls_fingerprint">Com HTTPS ligado, informe o fingerprint SHA-256 completo (64 caracteres hexadecimais) mostrado pelo app Painel Mac.</string>
     <string name="mac_token_unreadable">Token ilegível para: %1$s. O pareamento foi preservado, mas não dá para conectar; remova e pareie de novo se o problema continuar.</string>
     <string name="mac_options">Opções do Mac</string>
     <string name="settings_unreadable">As configurações gravadas estão ilegíveis e voltaram ao padrão nesta leitura. O arquivo foi preservado; se continuar, reinstale ou limpe os dados do app.</string>
@@ -343,7 +343,7 @@
     <string name="ime_pinned_empty">Nenhum item fixado. Pressione e segure um item para fixar.</string>
     <string name="ime_search_empty">Nada encontrado para essa busca.</string>
     <string name="ime_mac_offline">Mac offline</string>
-    <string name="ime_mac_disabled">Histórico desativado no Mac. No Mac, rode painelmac clipboard on</string>
+    <string name="ime_mac_disabled">Histórico desativado no Mac. Ative no app Painel Mac na barra de menus (ou painelmac clipboard on)</string>
     <string name="ime_mac_certificate_changed">O certificado do Mac mudou, então este pareamento não vale mais. Abra o app e pareie de novo.</string>
     <string name="ime_mac_unauthorized">Token inválido. Abra o Painel Mac e pareie novamente.</string>
     <string name="ime_no_mac">Nenhum Mac pareado. Abra o Painel Mac para parear.</string>
