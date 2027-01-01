@@ -140,10 +140,11 @@ class ImeSmokeTest {
                 )
                 assertTrue(clickNodeOrParent(space!!))
                 Thread.sleep(500)
-                val after = visibleTexts()
+                // Campo focado recebe o espaço: algum nó com texto
+                // terminando em espaço (visibleTexts descarta brancos).
                 assertTrue(
-                    "espaço não chegou ao campo; visível: $after",
-                    after.split(" | ").any { it == " " || it.endsWith(" ") && it.isNotBlank() },
+                    "espaço não chegou ao campo",
+                    hasNodeTextEndingWithSpace(),
                 )
                 scenario.onActivity { activity ->
                     assertFalse(activity.isFinishing)
@@ -294,4 +295,19 @@ private fun wakeAndUnlock() {
     runCatching { shell("wm dismiss-keyguard") }
     runCatching { shell("input keyevent 82") } // MENU (desbloqueio simples)
     Thread.sleep(1_000)
+}
+
+private fun hasNodeTextEndingWithSpace(): Boolean {
+    var found = false
+    fun walk(node: android.view.accessibility.AccessibilityNodeInfo) {
+        val text = node.text?.toString().orEmpty()
+        if (text.endsWith(" ") && text.isNotBlank()) found = true
+        for (i in 0 until node.childCount) {
+            node.getChild(i)?.let { walk(it) }
+        }
+    }
+    val roots = uiAutomation().windows.mapNotNull { it.root }
+        .ifEmpty { listOfNotNull(uiAutomation().rootInActiveWindow) }
+    roots.forEach { walk(it) }
+    return found
 }
